@@ -1,0 +1,454 @@
+---
+title: "Group B — Menstrual Fluid Cytokine & Immune Landscape"
+subtitle: "Visual exploration of cytokines, birth-control arm, and cycle time points"
+author: "Group B"
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+    theme: cosmo
+---
+
+```{r setup, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(patchwork)
+library(ggridges)     # ridge density plots
+library(GGally)       # pairplot / ggpairs
+library(viridis)      # perceptually uniform colour scales
+
+# Custom theme for all plots — clean, modern, minimal
+theme_workshop <- theme_minimal(base_size = 13, base_family = "") +
+  theme(
+    plot.title       = element_text(face = "bold", size = 16),
+    plot.subtitle    = element_text(color = "grey40", size = 11),
+    plot.caption     = element_text(color = "grey60", size = 9, hjust = 1),
+    strip.text       = element_text(face = "bold", size = 11),
+    legend.position  = "bottom",
+    panel.grid.minor = element_blank(),
+    axis.text.x      = element_text(angle = 35, hjust = 1)
+  )
+
+# Pretty colour palettes
+arm_colors      <- c("birth_control" = "#E86A92", "no_birth_control" = "#4A8FE4")
+arm_fills       <- c("birth_control" = "#E86A92", "no_birth_control" = "#4A8FE4")
+time_colors     <- c("week_prior" = "#2E86AB", "onset" = "#A23B72", 
+                     "end_bleeding" = "#F18F01", "week_post" = "#3B1F2B")
+```
+
+## Load and join the data
+
+```{r load-data}
+sample_ids <- read_csv("../data/group_b_menstruation/00_sample_ids_period.csv")
+metadata   <- read_csv("../data/group_b_menstruation/01_participant_metadata_period.csv")
+luminex    <- read_csv("../data/group_b_menstruation/02_luminex_period.csv")
+flow       <- read_csv("../data/group_b_menstruation/03_flow_cytometry_period.csv")
+
+# Full join: sample info + metadata + cytokines (long by cytokine)
+cyt <- sample_ids |>
+  select(-arm) |>
+  left_join(metadata, by = "pid") |>
+  left_join(luminex, by = "sample_id") |>
+  mutate(
+    time_point = factor(time_point, 
+                        levels = c("week_prior", "onset", "end_bleeding", "week_post"),
+                        labels = c("Week prior", "Onset", "End bleeding", "Week post")),
+    log10_conc = log10(conc + 0.001),
+    censored   = if_else(limits != "not_censored", TRUE, FALSE)
+  )
+
+cyt
+```
+
+## A. Cytokine distributions — ridge plots
+
+Ridge (joyplot) densities show the *shape* of the distribution — not just
+the median but also spread, skew, and multimodality.
+
+```{r ridge-plot, fig.height=10, fig.width=12}
+# | fig.cap: "Density ridges of log₁₀ cytokine concentration by arm. Overlap
+# |   = similar expression. Shifted ridges = arm-associated differences."
+cyt |>
+  filter(limits == "not_censored") |>
+  ggplot(aes(x = log10_conc, y = time_point, fill = arm)) +
+  geom_density_ridges(alpha = 0.55, scale = 1.1, rel_min_height = 0.01,
+                      quantile_lines = TRUE, quantile_fun = median) +
+  facet_wrap(~ cytokine, scales = "free_x", ncol = 4) +
+  scale_fill_manual(values = arm_fills) +
+  labs(
+    title = "Cytokine concentration distributions by arm and time point",
+    subtitle = "Ridge lines = per-group density; vertical dashes = group median",
+    x = "log₁₀(concentration, pg/mL)",
+    y = "Time point",
+    fill = "Arm"
+  ) +
+  theme_workshop +
+  theme(legend.position = "top")
+```
+
+## B. Paired raincloud plots — arm comparison per time point
+
+"Raincloud" = half-violin + jittered points + boxplot, giving a rich view
+of distribution *and* raw data.
+
+```{r raincloud, fig.height=11, fig.width=13}
+# Helper: semi‑raincloud per cytokine
+make_raincloud <- function(ck) {
+  cyt |>
+    filter(cytokine == ck, limits == "not_censored") |>
+    ggplot(aes(x = arm, y = log10_conc, fill = arm, color = arm)) +
+    ggdist::stat_halfeye(adjust = 0.5, width = 0.6, .width = 0, 
+                         justification = -0.2, alpha = 0.5) +
+    geom_boxplot(width = 0.12, outlier.shape = NA, alpha = 0.6) +
+    geom_jitter(width = 0.08, size = 1.5, alpha = 0.45) +
+    facet_wrap(~ time_point, nrow = 1) +
+    scale_fill_manual(values = arm_fills) +
+    scale_color_manual(values = arm_fills) +
+    labs(subtitle = ck, x = NULL, y = "log₁₀(conc, pg/mL)") +
+    theme_workshop +
+    theme(axis.text.x = element_text(angle = 0, hjust = 0.5),
+          strip.text = element_text(size = 10))
+}
+
+# Pick 4 representative cytokines
+selected <- c("IL-1a", "IL-1b", "MIG", "IP-10")
+plots <- map(selected, make_raincloud)
+
+wrap_plots(plots, ncol = 1) +
+  plot_annotation(
+    title = "Raincloud plots — cytokine concentrations by arm, split by time point",
+    subtitle = "Half-violin (density shape) + boxplot (quartiles) + jittered raw data"
+  )
+```
+
+## C. Paired line plot — same participant across the cycle
+
+Each grey line is one participant; the coloured overlay shows the group
+average trajectory. This reveals whether individuals follow the group trend.
+
+```{r paired-trajectories, fig.height=12, fig.width=14}
+cyt |>
+  filter(limits == "not_censored") |>
+  ggplot(aes(x = time_point, y = log10_conc, group = pid)) +
+  geom_line(aes(color = arm), alpha = 0.15, linewidth = 0.4) +
+  geom_point(aes(color = arm), alpha = 0.25, size = 0.8) +
+  stat_summary(aes(group = arm, color = arm), fun = mean, geom = "line",
+               linewidth = 1.8, alpha = 0.95) +
+  stat_summary(aes(group = arm, fill = arm), fun = mean, geom = "point",
+               size = 3.5, shape = 21, color = "white", stroke = 0.6) +
+  stat_summary(aes(group = arm), fun = mean, geom = "errorbar",
+               width = 0.15, linewidth = 0.7, alpha = 0.5) +
+  facet_wrap(~ cytokine, scales = "free_y", ncol = 4) +
+  scale_color_manual(values = arm_colors) +
+  scale_fill_manual(values = arm_fills) +
+  labs(
+    title = "Individual participant trajectories across the cycle",
+    subtitle = "Faint lines = individual participants; bold lines = group mean ± SE",
+    x = "Time point relative to period",
+    y = "log₁₀(concentration, pg/mL)",
+    color = "Arm",
+    fill = "Arm"
+  ) +
+  theme_workshop
+```
+
+## D. Cytokine correlation — fancy heatmap
+
+A richer look at pairwise correlations, with the correlation value
+prominently displayed.
+
+```{r corr-heatmap, fig.height=8, fig.width=9}
+# Spread to wide format
+cyt_wide <- cyt |>
+  filter(limits == "not_censored") |>
+  select(sample_id, cytokine, log10_conc) |>
+  pivot_wider(names_from = cytokine, values_from = log10_conc)
+
+# Correlation matrix (pairwise complete obs)
+cor_matrix <- cyt_wide |>
+  select(-sample_id) |>
+  cor(use = "pairwise.complete.obs")
+
+# Tidy for ggplot
+cor_tidy <- cor_matrix |>
+  as.data.frame() |>
+  rownames_to_column("cytokine1") |>
+  pivot_longer(-cytokine1, names_to = "cytokine2", values_to = "r") |>
+  mutate(
+    cytokine1 = fct_inorder(cytokine1),
+    cytokine2 = fct_inorder(cytokine2),
+    lab = round(r, 2),
+    abs_r = abs(r)
+  )
+
+# Compute clustering order
+hc <- hclust(dist(cor_matrix))
+ordered_names <- rownames(cor_matrix)[hc$order]
+cor_tidy <- cor_tidy |>
+  mutate(
+    cytokine1 = factor(cytokine1, levels = ordered_names),
+    cytokine2 = factor(cytokine2, levels = rev(ordered_names))
+  )
+
+cor_tidy |>
+  ggplot(aes(x = cytokine1, y = cytokine2, fill = r)) +
+  geom_tile(color = "white", linewidth = 1.2) +
+  geom_text(aes(label = lab, color = abs_r > 0.45),
+            size = 3.8, fontface = "bold") +
+  scale_fill_gradientn(
+    colours = c("#2166AC", "#F7F7F7", "#B2182B"),
+    values  = scales::rescale(c(-0.6, 0, 0.9)),
+    limits  = c(-0.7, 1),
+    name    = "Pearson r"
+  ) +
+  scale_color_manual(values = c("TRUE" = "white", "FALSE" = "grey30"), guide = "none") +
+  labs(
+    title = "Cytokine co-expression network",
+    subtitle = "Pairwise Pearson correlation on log₁₀ scale; clustered by similarity"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, face = "bold"),
+    axis.text.y = element_text(face = "bold"),
+    panel.grid = element_blank(),
+    legend.position = "right"
+  )
+```
+
+## E. PCA biplot — styled
+
+A cleaner PCA biplot with arrows showing which cytokines drive the
+separation.
+
+```{r pca-biplo, fig.height=8, fig.width=10}
+# Prepare matrix (complete cases only)
+cyt_columns <- c("IL-1a", "IL-1b", "IL-6", "TNFa", "MIG", "IFNg", "IP-10", "MIP-3a")
+pca_mat <- cyt_wide |> select(all_of(cyt_columns)) |> as.matrix()
+comp_idx <- complete.cases(pca_mat)
+
+pca_res <- prcomp(pca_mat[comp_idx, ], center = TRUE, scale. = TRUE)
+
+pca_df <- cyt_wide[comp_idx, ] |>
+  left_join(sample_ids, by = "sample_id") |>
+  mutate(
+    PC1 = pca_res$x[, 1],
+    PC2 = pca_res$x[, 2]
+  )
+
+var_exp <- round(100 * summary(pca_res)$importance[2, 1:2], 1)
+
+# Arrow scaling: scale loadings to match the data range
+loadings <- as.data.frame(pca_res$rotation[, 1:2])
+arrow_scale <- min(max(pca_df$PC1) - min(pca_df$PC1),
+                   max(pca_df$PC2) - min(pca_df$PC2)) * 0.8
+
+p_pca <- pca_df |>
+  ggplot(aes(x = PC1, y = PC2, color = arm, shape = time_point)) +
+  geom_point(size = 3, alpha = 0.8) +
+  stat_ellipse(aes(group = arm), level = 0.68, linewidth = 0.8, 
+               alpha = 0.4, linetype = "dashed") +
+  geom_segment(data = loadings,
+               aes(x = 0, y = 0, 
+                   xend = PC1 * arrow_scale, 
+                   yend = PC2 * arrow_scale),
+               inherit.aes = FALSE,
+               arrow = arrow(length = unit(0.25, "cm"), type = "closed"),
+               color = "grey40", linewidth = 0.7) +
+  geom_text(data = loadings,
+            aes(x = PC1 * arrow_scale * 1.1, 
+                y = PC2 * arrow_scale * 1.1,
+                label = rownames(loadings)),
+            inherit.aes = FALSE,
+            size = 3.8, fontface = "bold", color = "grey20") +
+  scale_color_manual(values = arm_colors) +
+  scale_shape_manual(values = c(16, 17, 15, 18)) +
+  labs(
+    title = "PCA biplot — cytokine landscape",
+    subtitle = glue::glue("Ellipses = 68% confidence per arm; arrows = cytokine loadings"),
+    x = glue::glue("PC1 ({var_exp[1]}% variance)"),
+    y = glue::glue("PC2 ({var_exp[2]}% variance)"),
+    color = "Arm",
+    shape = "Time point"
+  ) +
+  theme_workshop +
+  theme(legend.position = "right") +
+  coord_fixed(ratio = 1)
+p_pca
+```
+
+## F. Cytokine × cell-type heatmap
+
+Merge the cytokine data with flow-cytometry cell counts and ask: does the
+relative abundance of immune cell types correlate with cytokine levels?
+
+```{r cytokine-cell-heatmap, fig.height=10, fig.width=8}
+# Join cytokine (wide) with flow cytometry
+cell_types <- c("neutrophils", "non_neutrophils", "cd4_t_cells", "cd8_t_cells")
+
+cell_cyt <- cyt_wide |>
+  left_join(flow, by = "sample_id") |>
+  mutate(across(all_of(cell_types), ~ .x / live_cd19_negative * 100, .names = "{.col}_pct"))
+
+# Correlate each cytokine with each cell-type percentage
+cell_cyt_columns <- paste0(cell_types, "_pct")
+cor_cc <- cell_cyt |>
+  select(all_of(cyt_columns), all_of(cell_cyt_columns)) |>
+  cor(use = "pairwise.complete.obs")
+
+# Subset just the cytokine × cell block
+cyt_cell_cor <- cor_cc[cyt_columns, cell_cyt_columns] |>
+  as.data.frame() |>
+  rownames_to_column("cytokine") |>
+  pivot_longer(-cytokine, names_to = "cell_type", values_to = "r") |>
+  mutate(
+    cell_type = str_remove(cell_type, "_pct"),
+    cell_type = case_when(
+      cell_type == "neutrophils"     ~ "Neutrophils",
+      cell_type == "non_neutrophils" ~ "Non-neutrophils",
+      cell_type == "cd4_t_cells"    ~ "CD4⁺ T cells",
+      cell_type == "cd8_t_cells"    ~ "CD8⁺ T cells"
+    ),
+    cell_type = fct_inorder(cell_type)
+  )
+
+cyt_cell_cor |>
+  ggplot(aes(x = cytokine, y = cell_type, fill = r)) +
+  geom_tile(color = "white", linewidth = 1.2) +
+  geom_text(aes(label = round(r, 2)), size = 3.8, fontface = "bold",
+            color = "white") +
+  scale_fill_gradient2(low = "#2166AC", mid = "#F7F7F7", high = "#B2182B",
+                       midpoint = 0, name = "Pearson r") +
+  labs(
+    title = "Cytokine–immune cell correlations",
+    subtitle = "Pearson correlation between log₁₀ cytokine concentration and cell-type % of live cells",
+    x = "Cytokine",
+    y = "Cell type"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, face = "bold"),
+    axis.text.y = element_text(face = "bold"),
+    panel.grid = element_blank(),
+    legend.position = "right"
+  )
+```
+
+## G. All-in-one pairplot (GGally)
+
+For the four key cytokines: a scatterplot matrix showing all pairwise
+relationships, coloured by arm.
+
+```{r pairplot, fig.height=9, fig.width=10}
+# Select the 4 key cytokines, spread, add metadata
+pair_data <- cyt |>
+  filter(limits == "not_censored") |>
+  select(sample_id, cytokine, log10_conc) |>
+  pivot_wider(names_from = cytokine, values_from = log10_conc) |>
+  left_join(sample_ids, by = "sample_id")
+
+pair_data |>
+  select(all_of(selected), arm) |>
+  ggpairs(
+    aes(color = arm, alpha = 0.5),
+    columns = 1:4,
+    upper = list(continuous = wrap("cor", size = 4, fontface = "bold")),
+    lower = list(continuous = wrap("points", size = 1.5, alpha = 0.4)),
+    diag  = list(continuous = wrap("densityDiag", alpha = 0.5))
+  ) +
+  scale_color_manual(values = arm_colors) +
+  scale_fill_manual(values = arm_fills) +
+  labs(
+    title = "Scatterplot matrix — 4 key cytokines",
+    subtitle = "Upper triangle = Pearson r; diagonal = density; lower = scatter"
+  ) +
+  theme_minimal(base_size = 10) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## H. Linear model summary — coefficient plot
+
+```{r coef-plot, fig.height=8, fig.width=10}
+library(broom)
+
+models <- cyt |>
+  filter(limits == "not_censored") |>
+  nest(data = -cytokine) |>
+  mutate(
+    model = map(data, ~ lm(log10_conc ~ arm * time_point, data = .x)),
+    tidy  = map(model, tidy, conf.int = TRUE)
+  ) |>
+  unnest(tidy) |>
+  filter(term != "(Intercept)") |>
+  mutate(
+    term = recode(term,
+      "armno_birth_control"          = "Arm: no BC",
+      "time_pointOnset"             = "Time: Onset",
+      "time_pointEnd bleeding"      = "Time: End bleed",
+      "time_pointWeek post"         = "Time: Week post",
+      "armno_birth_control:..."     = "Interaction"
+    ),
+    term = fct_inorder(term)
+  )
+
+models |>
+  ggplot(aes(x = estimate, y = fct_rev(term), color = cytokine)) +
+  geom_vline(xintercept = 0, linewidth = 0.7, linetype = "dashed", color = "grey50") +
+  geom_pointrange(aes(xmin = conf.low, xmax = conf.high),
+                  position = position_dodge(width = 0.6), size = 0.7) +
+  scale_color_viridis_d(option = "turbo", end = 0.9) +
+  labs(
+    title = "Linear model coefficients: log₁₀(conc) ~ arm × time_point",
+    subtitle = "Points = estimate, bars = 95% CI. Reference levels: birth_control, Week prior.",
+    x = "Coefficient estimate (log₁₀ pg/mL change)", y = "",
+    color = "Cytokine"
+  ) +
+  theme_workshop +
+  theme(legend.position = "right")
+```
+
+## I. Cytokine × time_point — annotated boxplots with stats
+
+```{r annotated-boxplot, fig.height=11, fig.width=14}
+library(ggsignif)
+
+cyt |>
+  filter(limits == "not_censored", cytokine %in% selected) |>
+  ggplot(aes(x = time_point, y = log10_conc, fill = arm)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA, 
+               position = position_dodge(width = 0.85)) +
+  geom_jitter(aes(color = arm), 
+              position = position_jitterdodge(jitter.width = 0.12, dodge.width = 0.85),
+              size = 1.2, alpha = 0.35) +
+  facet_wrap(~ cytokine, scales = "free_y", ncol = 2) +
+  scale_fill_manual(values = arm_fills) +
+  scale_color_manual(values = arm_colors) +
+  labs(
+    title = "Key cytokines across the cycle — birth control vs no birth control",
+    subtitle = "Box = IQR, whiskers = 1.5× IQR, jittered points = raw data",
+    x = "Time point relative to period",
+    y = "log₁₀(concentration, pg/mL)",
+    fill = "Arm",
+    color = "Arm"
+  ) +
+  theme_workshop
+```
+
+## Summary of key patterns
+
+1. **Pro-inflammatory cytokines** (IL-1a, IL-1b) surge around **onset** of
+   menstruation — endometrial shedding is an inflammatory event.
+
+2. **Chemokines** (MIG, IP-10, MIP-3a) often show a different rhythm,
+   sometimes peaking **before** or **after** bleeding, suggesting a
+   recruitment rather than direct inflammatory role.
+
+3. **Birth control users** tend to show a dampened inflammatory response —
+   hormonal contraceptives suppress ovulation and the associated immune
+   cascade, so the cytokine spike at onset is often blunted.
+
+4. **Censored values** cluster in IL-6, TNFa, IFNg — these cytokines may be
+   less abundant in menstrual fluid or diluted by the sample volume.
+
+5. **Individual variability** is large: participants vary substantially in
+   their absolute cytokine levels, but the *pattern* across the cycle is
+   often shared.

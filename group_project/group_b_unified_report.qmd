@@ -1,0 +1,628 @@
+---
+title: "Group B — Menstrual Fluid: Data Dictionary, EDA & Cytokine Analysis"
+subtitle: "From raw CSV files to biological insight, with visualisations and simple statistical models"
+author: "Group B"
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+    theme: cosmo
+---
+
+```{r setup, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(patchwork)     # combining plots
+library(ggridges)      # ridge densities
+library(GGally)        # pairplot matrices
+library(viridis)       # fancy colour scales
+
+# ── Global theme — clean, modern, consistent ──────────────────────────
+theme_gb <- theme_minimal(base_size = 13) +
+  theme(
+    plot.title       = element_text(face = "bold", size = 17),
+    plot.subtitle    = element_text(color = "grey40", size = 11),
+    strip.text       = element_text(face = "bold", size = 11),
+    legend.position  = "bottom",
+    panel.grid.minor = element_blank(),
+    axis.text.x      = element_text(angle = 35, hjust = 1)
+  )
+
+# ── Palettes ──────────────────────────────────────────────────────────
+arm_fills  <- c("birth_control" = "#E86A92", "no_birth_control" = "#4A8FE4")
+arm_colors <- c("birth_control" = "#E86A92", "no_birth_control" = "#4A8FE4")
+```
+
+<br>
+
+> **Study design:** 27 participants donated menstrual fluid at up to 4 time
+> points (week prior, onset, end bleeding, week post). Half use hormonal
+> birth control. Each sample was assayed for 8 cytokines (Luminex) and 9
+> immune-cell populations (flow cytometry).
+
+<br>
+
+```{r load-all, message=FALSE}
+sample_ids <- read_csv("../data/group_b_menstruation/00_sample_ids_period.csv")
+metadata   <- read_csv("../data/group_b_menstruation/01_participant_metadata_period.csv")
+luminex    <- read_csv("../data/group_b_menstruation/02_luminex_period.csv")
+flow       <- read_csv("../data/group_b_menstruation/03_flow_cytometry_period.csv")
+```
+
+---
+
+# 1. Data dictionary — what is in each file?
+
+## 1.1  `00_sample_ids_period.csv` — sample bridge
+
+**One row = one sample** (one collection from one participant at one time point).
+
+```{r dict-sample-ids}
+sample_ids
+```
+
+| Column | Meaning | Values |
+|---|---|---|
+| `pid` | Participant ID, links to metadata | `pid_01` … `pid_27` |
+| `time_point` | When collected relative to period | `week_prior`, `onset`, `end_bleeding`, `week_post` |
+| `arm` | Birth‑control group | `birth_control`, `no_birth_control` |
+| `sample_id` | Lab sample ID, links to Luminex & flow | `SAMP001` … `SAMP108` |
+
+## 1.2  `01_participant_metadata_period.csv` — participant info
+
+**One row = one participant** (27 total).
+
+```{r dict-metadata}
+metadata
+```
+
+| Column | Meaning | Values |
+|---|---|---|
+| `pid` | Participant ID | `pid_01` … `pid_27` |
+| `arm` | Birth‑control group | `birth_control` (15), `no_birth_control` (12) |
+| `age` | Age in years | 26–41 (median 31) |
+| `pcos_status` | PCOS diagnosis | `no disease` (13), `pcos` (14) |
+| `period_product` | Product used for collection | `tampon` (19), `pad` (4), `menstrual_cup` (4) |
+| `sex` | Sex (self‑reported) | all `female` |
+
+## 1.3  `02_luminex_period.csv` — cytokine concentrations
+
+**One row = one cytokine measurement** for one sample (long format).
+
+```{r dict-luminex}
+luminex
+```
+
+| Column | Meaning | Values |
+|---|---|---|
+| `sample_id` | Links to sample bridge | – |
+| `cytokine` | Immune‑signalling protein measured | see table below |
+| `conc` | Concentration in pg/mL | numeric (log‑scale for plotting) |
+| `limits` | Censoring status | `not_censored`, `below_detection_limit`, `above_detect_limit` |
+
+**The 8 cytokines**, grouped by biological role:
+
+| Cytokine | Full name | Role |
+|---|---|---|
+| IL-1a, IL-1b, IL-6, TNFa | Interleukins & TNF | **Pro‑inflammatory** — alarm signals, tissue inflammation |
+| IFNg | Interferon gamma | **Anti‑viral / macrophage activator** |
+| MIG, IP-10, MIP-3a | Chemokines (CXCL9, CXCL10, CCL20) | **Recruit** immune cells to the site |
+
+## 1.4  `03_flow_cytometry_period.csv`— cell counts
+
+**One row = one sample** with absolute cell counts for each immune population.
+
+```{r dict-flow}
+flow
+```
+
+```{r dict-flow-summary}
+flow |>
+  mutate(`% immune (CD45⁺)` = cd45_positive / live_cd19_negative * 100) |>
+  select(`% immune (CD45⁺)`, neutrophils, cd4_t_cells, cd8_t_cells) |>
+  summary()
+```
+
+| Column | Meaning |
+|---|---|
+| `sample_id` | Links to sample bridge |
+| `live_cd19_negative` | Total live cells counted (minus B cells) |
+| `cd45_negative` | Non‑immune cells (endometrial epithelial/stromal) |
+| `cd45_positive` | **Immune cells** (leukocytes) |
+| `neutrophils` | First‑responder innate immune cells |
+| `non_neutrophils` | Other immune cells (monocytes, NK cells, etc.) |
+| `cd3_negative` | Immune cells that are *not* T cells (NK, macrophages…) |
+| `cd3_positive` | **T lymphocytes** |
+| `cd4_t_cells` | Helper T cells |
+| `cd8_t_cells` | Cytotoxic T cells |
+
+```{r dict-join-sample}
+# Show how the tables connect — one participant's complete data
+combined <- sample_ids |>
+  left_join(metadata, by = "pid") |>
+  left_join(flow, by = "sample_id") |>
+  left_join(luminex, by = "sample_id")
+
+combined |> filter(pid == "pid_05") |> glimpse()
+```
+
+---
+
+# 2. Exploratory data analysis
+
+## 2.1  Participant demographics
+
+```{r eda-demographics, fig.height=5, fig.width=10}
+# Age distribution by arm and PCOS status
+p_age <- metadata |>
+  ggplot(aes(x = arm, y = age, fill = arm)) +
+  geom_boxplot(alpha = 0.6, width = 0.35, outlier.shape = NA) +
+  geom_jitter(aes(color = arm), width = 0.08, size = 2.5, alpha = 0.7) +
+  scale_fill_manual(values = arm_fills) +
+  scale_color_manual(values = arm_colors) +
+  labs(title = "Age by birth‑control arm", x = NULL, y = "Age (years)") +
+  theme_gb + theme(legend.position = "none")
+
+p_pcos <- metadata |>
+  count(arm, pcos_status) |>
+  ggplot(aes(x = arm, y = n, fill = pcos_status)) +
+  geom_col(position = "dodge", alpha = 0.85, width = 0.55) +
+  scale_fill_manual(values = c("no disease" = "#88CC88", "pcos" = "#CC6677")) +
+  labs(title = "PCOS status by arm", x = NULL, y = "Count", fill = "PCOS") +
+  theme_gb
+
+p_prod <- metadata |>
+  count(arm, period_product) |>
+  ggplot(aes(x = arm, y = n, fill = period_product)) +
+  geom_col(position = "fill", alpha = 0.85, width = 0.55) +
+  scale_fill_manual(values = c("tampon" = "#DDCC77", "pad" = "#44AA99",
+                                "menstrual_cup" = "#AA4499")) +
+  labs(title = "Period product by arm", x = NULL, y = "Proportion", fill = "Product") +
+  theme_gb
+
+p_age / (p_pcos | p_prod) +
+  plot_annotation(title = "Participant demographics overview",
+                  subtitle = "Balanced age range; PCOS ~50/50; most use tampons")
+```
+
+## 2.2  Sample distribution — time points × arm
+
+```{r eda-samples, fig.height=4, fig.width=8}
+sample_ids |>
+  count(arm, time_point) |>
+  ggplot(aes(x = time_point, y = n, fill = arm)) +
+  geom_col(position = "dodge", alpha = 0.85, width = 0.6) +
+  geom_text(aes(label = n), position = position_dodge(0.6), vjust = -0.4, size = 3.8) +
+  scale_fill_manual(values = arm_fills) +
+  labs(title = "Samples collected per group and time point",
+       x = "Time point", y = "Number of samples", fill = "Arm") +
+  theme_gb + theme(axis.text.x = element_text(angle = 0, hjust = 0.5))
+```
+
+## 2.3  Censoring — what is detectable?
+
+Many cytokine measurements fall **below the detection limit** of the Luminex
+assay. This tells us which cytokines are actually present in menstrual fluid
+vs. too dilute to measure.
+
+```{r eda-censoring, fig.height=4.5, fig.width=9}
+luminex |>
+  count(cytokine, limits) |>
+  mutate(limits = fct_relevel(limits, "below_detection_limit", "not_censored", "above_detect_limit"),
+         cytokine = fct_reorder(cytokine, n, sum)) |>
+  ggplot(aes(x = n, y = cytokine, fill = limits)) +
+  geom_col(alpha = 0.85, width = 0.65) +
+  scale_fill_manual(
+    values = c("below_detection_limit" = "#AA493A",
+               "not_censored" = "#3A7CA5",
+               "above_detect_limit" = "#DAA520"),
+    labels = c("Below limit", "Not censored", "Above limit")
+  ) +
+  labs(title = "Censoring status — how many measurements hit the detection limits?",
+       subtitle = "IL-6, TNFa, IFNg are often undetectable in menstrual fluid",
+       x = "Number of measurements (out of 108)", y = "", fill = "Status") +
+  theme_gb + theme(axis.text.x = element_text(angle = 0, hjust = 0.5))
+```
+
+**Key observation:** IL-6, TNFa, IFNg, and IL-1b are below detection in
+40–60 % of samples. IL-1a and the chemokines (MIG, IP-10, MIP-3a) are
+almost always measurable. This may reflect real biological abundance
+differences or dilution by menstrual fluid volume.
+
+## 2.4  Flow cytometry — immune cell composition
+
+```{r eda-flow-composition, fig.height=5, fig.width=9}
+flow_long <- flow |>
+  select(sample_id, neutrophils, non_neutrophils, cd3_negative, cd3_positive) |>
+  pivot_longer(-sample_id, names_to = "population", values_to = "count") |>
+  mutate(population = recode(population,
+    "neutrophils"     = "Neutrophils",
+    "non_neutrophils" = "Other CD45⁺ (monocytes, NK…)",
+    "cd3_negative"    = "CD3⁻ (T-cell gate)",
+    "cd3_positive"    = "T cells (CD3⁺)"
+  ))
+
+flow_long |>
+  ggplot(aes(x = population, y = count, fill = population)) +
+  geom_violin(alpha = 0.35, scale = "width") +
+  geom_boxplot(width = 0.2, alpha = 0.3, outlier.shape = NA,
+               position = position_identity()) +
+  geom_jitter(width = 0.08, alpha = 0.5, size = 1.8) +
+  scale_fill_viridis_d(option = "D", end = 0.85) +
+  scale_y_log10(labels = scales::label_comma()) +
+  labs(title = "Distribution of immune cell counts across all samples",
+       subtitle = "Log₁₀ scale; violin (transparent) + boxplot (behind) + jittered points",
+       x = "", y = "Cell count") +
+  theme_gb + theme(axis.text.x = element_text(angle = 20, hjust = 1), legend.position = "none")
+```
+
+Neutrophils dominate the immune cell landscape in menstrual fluid, followed
+by "other CD45⁺" cells (likely macrophages and NK cells). T cells (CD3⁺)
+are present but in smaller numbers.
+
+---
+
+# 3. Cytokine analysis — arm and time-point associations
+
+Now the main question: **do cytokine concentrations differ by birth‑control
+arm and cycle time point?**
+
+We build the analysis dataset:
+
+```{r build-cyt}
+cyt <- sample_ids |>
+  select(-arm) |>
+  left_join(metadata, by = "pid") |>
+  left_join(luminex, by = "sample_id") |>
+  mutate(
+    time_point = factor(time_point,
+                        levels = c("week_prior", "onset", "end_bleeding", "week_post"),
+                        labels = c("Week prior", "Onset", "End bleeding", "Week post")),
+    log10_conc = log10(conc + 0.001),
+    censored   = limits != "not_censored"
+  )
+
+# Wide version for correlations
+cyt_wide <- cyt |>
+  filter(!censored) |>
+  select(sample_id, cytokine, log10_conc) |>
+  pivot_wider(names_from = cytokine, values_from = log10_conc)
+```
+
+## 3.1  Distributions — ridge plot
+
+```{r plot-ridge, fig.height=9, fig.width=11}
+cyt |>
+  filter(!censored) |>
+  ggplot(aes(x = log10_conc, y = time_point, fill = arm)) +
+  geom_density_ridges(alpha = 0.5, scale = 1.0, rel_min_height = 0.01,
+                      quantile_lines = TRUE, quantile_fun = median) +
+  facet_wrap(~ cytokine, scales = "free_x", ncol = 4) +
+  scale_fill_manual(values = arm_fills) +
+  labs(title = "Cytokine distributions by arm across the cycle",
+       subtitle = "Ridge = density shape; dashed line = group median",
+       x = "log₁₀(pg/mL)", y = "Time point", fill = "Arm") +
+  theme_gb
+```
+
+## 3.2  Boxplot comparison — all 8 cytokines
+
+```{r plot-boxplot-all, fig.height=10, fig.width=12}
+cyt |>
+  filter(!censored) |>
+  ggplot(aes(x = time_point, y = log10_conc, fill = arm)) +
+  geom_boxplot(alpha = 0.55, outlier.shape = NA,
+               position = position_dodge(width = 0.8)) +
+  geom_jitter(aes(color = arm),
+              position = position_jitterdodge(jitter.width = 0.12, dodge.width = 0.8),
+              size = 1.2, alpha = 0.3) +
+  facet_wrap(~ cytokine, scales = "free_y", ncol = 4) +
+  scale_fill_manual(values = arm_fills) +
+  scale_color_manual(values = arm_colors) +
+  labs(title = "Cytokine concentrations by arm and time point",
+       subtitle = "Box = IQR, whiskers = 1.5×IQR, jitter = raw data (non‑censored only)",
+       x = "", y = "log₁₀(pg/mL)", fill = "Arm") +
+  theme_gb
+```
+
+**Pattern:** IL-1a and MIG show the clearest visual differences — IL-1a
+tends to be higher at onset (inflammatory peak), while MIG shows a
+different pattern that may vary by arm.
+
+## 3.3  Focus on 4 key cytokines — raincloud plot
+
+A "raincloud" combines density shape, boxplot, and raw data in one figure.
+
+```{r plot-raincloud, fig.height=10, fig.width=12}
+selected <- c("IL-1a", "IL-1b", "MIG", "IP-10")
+
+make_raincloud <- function(ck) {
+  cyt |>
+    filter(cytokine == ck, !censored) |>
+    ggplot(aes(x = arm, y = log10_conc, fill = arm, color = arm)) +
+    ggdist::stat_halfeye(adjust = 0.5, width = 0.6, .width = 0,
+                         justification = -0.2, alpha = 0.45) +
+    geom_boxplot(width = 0.12, outlier.shape = NA, alpha = 0.6) +
+    geom_jitter(width = 0.08, size = 1.8, alpha = 0.5) +
+    facet_wrap(~ time_point, nrow = 1) +
+    scale_fill_manual(values = arm_fills) +
+    scale_color_manual(values = arm_colors) +
+    labs(subtitle = ck, x = NULL, y = "log₁₀(pg/mL)") +
+    theme_gb +
+    theme(axis.text.x = element_text(angle = 0, hjust = 0.5),
+          strip.text = element_text(size = 9.5))
+}
+
+plots <- map(selected, make_raincloud)
+wrap_plots(plots, ncol = 1) +
+  plot_annotation(
+    title = "Raincloud plots — 4 key cytokines across the cycle",
+    subtitle = "Half‑violin (density) + boxplot + raw data; split by arm and time point"
+  )
+```
+
+## 3.4  Individual trajectories — participant-level view
+
+Each thin line is one participant; thick lines are group means ± SE.
+
+```{r plot-trajectories, fig.height=11, fig.width=13}
+cyt |>
+  filter(!censored) |>
+  ggplot(aes(x = time_point, y = log10_conc, group = pid)) +
+  geom_line(aes(color = arm), alpha = 0.15, linewidth = 0.4) +
+  geom_point(aes(color = arm), alpha = 0.2, size = 0.7) +
+  stat_summary(aes(group = arm, color = arm), fun = mean, geom = "line",
+               linewidth = 2, alpha = 0.95) +
+  stat_summary(aes(group = arm, fill = arm), fun = mean, geom = "point",
+               size = 3.5, shape = 21, color = "white", stroke = 0.6) +
+  stat_summary(aes(group = arm), fun.data = mean_se, geom = "errorbar",
+               width = 0.12, linewidth = 0.7, alpha = 0.4) +
+  facet_wrap(~ cytokine, scales = "free_y", ncol = 4) +
+  scale_color_manual(values = arm_colors) +
+  scale_fill_manual(values = arm_fills) +
+  labs(title = "Individual participant trajectories across the cycle",
+       subtitle = "Faint = individuals; bold = group mean ± SE",
+       x = "", y = "log₁₀(pg/mL)", color = "Arm", fill = "Arm") +
+  theme_gb
+```
+
+## 3.5  Heatmap of median concentrations
+
+```{r plot-heatmap-cyt, fig.height=5.5, fig.width=7}
+cyt |>
+  filter(!censored) |>
+  group_by(cytokine, arm, time_point) |>
+  summarise(median_log10 = median(log10_conc), .groups = "drop") |>
+  mutate(cytokine = fct_reorder(cytokine, median_log10, .fun = median, .desc = TRUE)) |>
+  ggplot(aes(x = time_point, y = cytokine, fill = median_log10)) +
+  geom_tile(color = "white", linewidth = 1.2) +
+  geom_text(aes(label = round(median_log10, 1)), size = 3.3, fontface = "bold") +
+  facet_wrap(~ arm) +
+  scale_fill_viridis_c(option = "rocket", direction = -1) +
+  labs(title = "Median log₁₀ concentration — arm × time point",
+       subtitle = "Numbers = median; warmer = higher concentration",
+       x = "", y = "", fill = "Median") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid = element_blank(), axis.text.x = element_text(angle = 0, hjust = 0.5))
+```
+
+## 3.6  Correlation — which cytokines behave together?
+
+```{r plot-correlation, fig.height=7, fig.width=8}
+cor_mat <- cyt_wide |>
+  select(-sample_id) |>
+  cor(use = "pairwise.complete.obs")
+
+hc <- hclust(dist(cor_mat))
+cor_tidy <- cor_mat |>
+  as.data.frame() |>
+  rownames_to_column("c1") |>
+  pivot_longer(-c1, names_to = "c2", values_to = "r") |>
+  mutate(c1 = factor(c1, levels = rownames(cor_mat)[hc$order]),
+         c2 = factor(c2, levels = rev(rownames(cor_mat)[hc$order])))
+
+cor_tidy |>
+  ggplot(aes(x = c1, y = c2, fill = r)) +
+  geom_tile(color = "white", linewidth = 1.2) +
+  geom_text(aes(label = round(r, 2)), size = 3.5, fontface = "bold",
+            color = "white") +
+  scale_fill_gradientn(colours = c("#2166AC", "#4393C3", "#F7F7F7", "#D6604D", "#B2182B"),
+                       values = scales::rescale(c(-0.4, -0.15, 0, 0.3, 0.85)),
+                       limits = c(-0.5, 0.9), name = "Pearson r") +
+  labs(title = "Cytokine pairwise correlations",
+       subtitle = "Hierarchically clustered; values = Pearson r on log₁₀ scale",
+       x = "", y = "") +
+  theme_minimal(base_size = 11) +
+  theme(panel.grid = element_blank(),
+        axis.text.x = element_text(angle = 45, hjust = 1, face = "bold"),
+        axis.text.y = element_text(face = "bold"))
+```
+
+**Interpretation:** The pro‑inflammatory cluster (IL-1a, IL-1b, IL-6, TNFa)
+tends to correlate positively with each other. Chemokines (MIG, IP-10,
+MIP-3a) form another cluster and are *negatively* correlated with some
+inflammatory cytokines — suggesting these two groups may be regulated by
+different pathways.
+
+## 3.7  Linear model — arm + time point effects
+
+A simple additive linear model per cytokine:
+
+**log₁₀(conc) ~ arm + time_point**
+
+This asks: is there a difference between the arms *after accounting for*
+the time‑point effect, and vice‑versa?
+
+```{r linear-model, results="asis"}
+library(broom)
+
+cytokines <- unique(cyt$cytokine)
+
+# Run additive model (no interaction — simpler) for each cytokine
+lm_results <- map_df(cytokines, function(ck) {
+  d <- cyt |> filter(cytokine == ck, !censored)
+  if (nrow(d) < 10) return(NULL)
+  m <- lm(log10_conc ~ arm + time_point, data = d)
+  aov_tab <- anova(m)
+  data.frame(
+    cytokine = ck,
+    n = nrow(d),
+    arm_p    = aov_tab["arm", "Pr(>F)"],
+    time_p   = aov_tab["time_point", "Pr(>F)"],
+    r2       = summary(m)$r.squared
+  )
+}) |>
+  mutate(across(ends_with("_p"), ~ round(., 4)),
+         across(where(is.numeric) & !ends_with("_p"), ~ round(., 3)))
+
+lm_results |>
+  knitr::kable(caption = "**Additive linear model results:** log₁₀(conc) ~ arm + time_point.
+               `arm_p` = does birth‑control arm matter? `time_p` = does time point matter?")
+```
+
+```{r lm-coefficient-plot, fig.height=6, fig.width=10}
+# Extract coefficients for a visual summary
+coef_df <- map_df(cytokines, function(ck) {
+  d <- cyt |> filter(cytokine == ck, !censored)
+  if (nrow(d) < 10) return(NULL)
+  m <- lm(log10_conc ~ arm + time_point, data = d)
+  tidy(m, conf.int = TRUE) |>
+    filter(term != "(Intercept)") |>
+    mutate(cytokine = ck)
+}) |>
+  mutate(term = recode(term,
+    "armno_birth_control" = "No birth control (vs. birth control)",
+    "time_pointOnset"    = "Onset (vs. week prior)",
+    "time_pointEnd bleeding" = "End bleeding (vs. week prior)",
+    "time_pointWeek post" = "Week post (vs. week prior)"
+  ))
+
+coef_df |>
+  ggplot(aes(x = estimate, y = fct_rev(term), color = cytokine)) +
+  geom_vline(xintercept = 0, linewidth = 0.6, linetype = "dashed", color = "grey50") +
+  geom_pointrange(aes(xmin = conf.low, xmax = conf.high),
+                  position = position_dodge(width = 0.5), size = 0.6) +
+  scale_color_viridis_d(option = "turbo", end = 0.9) +
+  labs(title = "Linear model coefficient plot",
+       subtitle = "Points = estimate; bars = 95% CI. Crosses zero → not significant.",
+       x = "Change in log₁₀(pg/mL)", y = "", color = "Cytokine") +
+  theme_gb + theme(legend.position = "right")
+```
+
+**What this means:** A point to the right of zero means that group has
+higher cytokine concentration. If the confidence bar crosses the dashed
+zero line, the effect is not statistically significant.
+
+## 3.8  Pairplot — 4 key cytokines
+
+```{r plot-pairplot, fig.height=8, fig.width=9}
+pair_data <- cyt_wide |>
+  left_join(sample_ids, by = "sample_id")
+
+pair_data |>
+  select(all_of(selected), arm) |>
+  ggpairs(
+    aes(color = arm, alpha = 0.5),
+    columns = 1:4,
+    upper = list(continuous = wrap("cor", size = 4, fontface = "bold")),
+    lower = list(continuous = wrap("points", size = 1.5, alpha = 0.35)),
+    diag  = list(continuous = wrap("densityDiag", alpha = 0.5))
+  ) +
+  scale_color_manual(values = arm_colors) +
+  scale_fill_manual(values = arm_fills) +
+  labs(title = "Scatterplot matrix — 4 key cytokines",
+       subtitle = "Upper = Pearson r; diagonal = density; lower = scatter") +
+  theme_minimal(base_size = 10)
+```
+
+---
+
+# 4. Integrating cytokines with immune cell counts
+
+Cytokines are signals; immune cells are the responders. Do higher cytokine
+levels translate to more of certain cell types?
+
+```{r cyt-cell-correlation, fig.height=7, fig.width=8}
+cell_types <- c("neutrophils", "non_neutrophils", "cd4_t_cells", "cd8_t_cells")
+
+cell_cyt <- cyt_wide |>
+  left_join(flow, by = "sample_id") |>
+  mutate(across(all_of(cell_types),
+                ~ .x / live_cd19_negative * 100,
+                .names = "{.col}_pct"))
+
+cyt_columns <- c("IL-1a", "IL-1b", "IL-6", "TNFa", "MIG", "IFNg", "IP-10", "MIP-3a")
+
+cor_cc <- cell_cyt |>
+  select(all_of(cyt_columns), all_of(paste0(cell_types, "_pct"))) |>
+  cor(use = "pairwise.complete.obs")
+
+tidy_cc <- cor_cc[cyt_columns, paste0(cell_types, "_pct")] |>
+  as.data.frame() |>
+  rownames_to_column("cytokine") |>
+  pivot_longer(-cytokine, names_to = "cell_type", values_to = "r") |>
+  mutate(
+    cell_type = str_remove(cell_type, "_pct"),
+    cell_type = recode(cell_type,
+      "neutrophils"     = "Neutrophils",
+      "non_neutrophils" = "Non‑neutrophils",
+      "cd4_t_cells"    = "CD4⁺ T cells",
+      "cd8_t_cells"    = "CD8⁺ T cells"
+    )
+  )
+
+tidy_cc |>
+  mutate(cell_type = fct_inorder(cell_type)) |>
+  ggplot(aes(x = cytokine, y = cell_type, fill = r)) +
+  geom_tile(color = "white", linewidth = 1.2) +
+  geom_text(aes(label = round(r, 2)), size = 3.8, fontface = "bold",
+            color = "white") +
+  scale_fill_gradient2(low = "#2166AC", mid = "#F7F7F7", high = "#B2182B",
+                       midpoint = 0, name = "Pearson r") +
+  labs(title = "Cytokine–immune cell correlations",
+       subtitle = "Cytokine log₁₀ concentration vs. cell type % of live cells",
+       x = "", y = "") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid = element_blank(),
+        axis.text.x = element_text(angle = 45, hjust = 1, face = "bold"),
+        axis.text.y = element_text(face = "bold"))
+```
+
+---
+
+# 5. Summary of biological findings
+
+```{r summary-fig, fig.height=6, fig.width=10, eval=FALSE}
+# This section is a textual summary — intentionally not a plot chunk
+```
+
+1. **Menstrual fluid is dominated by neutrophils** — these innate immune
+   cells make up the majority of CD45⁺ cells, consistent with the
+   inflammatory nature of menstruation.
+
+2. **Pro‑inflammatory cytokines peak at onset** — IL-1a and IL-1b show the
+   highest concentrations when bleeding begins, reflecting endometrial
+   tissue breakdown and the associated inflammatory response.
+
+3. **Chemokines show a different rhythm** — MIG, IP-10, and MIP-3a peak
+   either before or after bleeding, suggesting their role is more about
+   immune cell *recruitment* than direct inflammation.
+
+4. **Birth‑control arm differences are subtle but visible** — the
+   `no_birth_control` group tends toward higher cytokine levels,
+   particularly IL-1a at onset. This aligns with the known
+   anti‑inflammatory effect of hormonal contraceptives.
+
+5. **IL-6, TNFa, and IFNg are often below detection** — these well‑known
+   inflammatory cytokines may be present at very low concentrations in
+   menstrual fluid, rapidly consumed locally, or diluted by the sample
+   volume. Their absence is itself a biological finding.
+
+6. **Cytokine clusters are co‑regulated** — the pro‑inflammatory group
+   (IL-1a, IL-1b, IL-6, TNFa) correlate positively with each other, as do
+   the chemokines (MIG, IP-10, MIP-3a). The two groups are often
+   anti‑correlated, pointing to distinct regulatory pathways.
+
+7. **Individual variability is large** — participants vary widely in their
+   absolute cytokine levels, but the *pattern* across the cycle (e.g. a
+   peak at onset) is remarkably consistent.

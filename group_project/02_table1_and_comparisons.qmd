@@ -1,0 +1,380 @@
+---
+title: "Group 2 — Participant characteristics & group comparisons"
+subtitle: "Paper-standard Table 1 with gtsummary + comparative plots with ggpubr"
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+editor: source
+---
+
+## Setup
+
+```{r}
+library(tidyverse)
+library(gtsummary)
+library(ggpubr)
+library(lme4)
+library(lmerTest)
+
+knitr::opts_knit$set(root.dir = "/workspaces/DurbanDataScienceForBiology2026")
+
+theme_set(theme_minimal())
+```
+
+## Load & prepare data
+
+```{r}
+sample_ids <- read_csv("data/group_b_menstruation/00_sample_ids_period.csv")
+metadata   <- read_csv("data/group_b_menstruation/01_participant_metadata_period.csv")
+luminex    <- read_csv("data/group_b_menstruation/02_luminex_period.csv")
+flow       <- read_csv("data/group_b_menstruation/03_flow_cytometry_period.csv")
+
+# Participant-level data
+n_samples <- sample_ids |>
+  count(pid, name = "n_samples")
+
+pt_data <- metadata |>
+  left_join(n_samples, by = "pid") |>
+  mutate(
+    arm = factor(arm, levels = c("no_birth_control", "birth_control"))
+  )
+
+# Pivot cytokines to wide format (one column per cytokine)
+cytokines_wide <- luminex |>
+  select(sample_id, cytokine, conc) |>
+  pivot_wider(names_from = cytokine, values_from = conc)
+
+# Sample-level data for plotting
+plot_data <- sample_ids |>
+  left_join(pt_data |> select(-arm), by = "pid", relationship = "many-to-one") |>
+  left_join(cytokines_wide, by = "sample_id", relationship = "one-to-one") |>
+  left_join(flow, by = "sample_id", relationship = "one-to-one")
+```
+
+---
+
+# Table 1 — Participant characteristics
+
+```{r}
+#| label: table1
+tb1 <- pt_data |>
+  select(arm, age, pcos_status, period_product, n_samples) |>
+  tbl_summary(
+    by = arm,
+    label = list(
+      age            ~ "Age (years)",
+      pcos_status    ~ "PCOS status",
+      period_product ~ "Menstrual product",
+      n_samples      ~ "Number of samples contributed"
+    ),
+    statistic = list(
+      age               ~ "{mean} ({sd})",
+      n_samples         ~ "{median} ({p25}, {p75})",
+      all_categorical() ~ "{n} ({p}%)"
+    ),
+    type = list(
+      n_samples ~ "continuous"
+    ),
+    digits = list(
+      age       ~ c(1, 1),
+      n_samples ~ c(1, 1)
+    )
+  ) |>
+  add_n() |>
+  add_p(
+    test = list(
+      age               ~ "t.test",
+      n_samples         ~ "wilcox.test",
+      all_categorical() ~ "chisq.test"
+    ),
+    pvalue_fun = ~ style_pvalue(.x, digits = 2)
+  ) |>
+  bold_labels() |>
+  modify_header(label = "**Characteristic**") |>
+  modify_spanning_header(c("stat_1", "stat_2") ~ "**Study arm**") |>
+  modify_caption("**Table 1. Participant demographics and clinical characteristics.**")
+
+tb1
+```
+
+---
+
+# Cytokine comparisons by arm
+
+## Figure 1 — Cytokine screening with ggpubr
+
+```{r}
+#| label: cytokine-ggboxplot
+cytokine_long <- plot_data |>
+  select(arm, `IL-1a`, `IL-1b`, `IL-6`, TNFa, MIG, IFNg, `IP-10`, `MIP-3a`) |>
+  pivot_longer(
+    cols      = -arm,
+    names_to  = "cytokine",
+    values_to = "conc"
+  ) |>
+  mutate(
+    cytokine = case_when(
+      cytokine == "IL-1a"  ~ "IL-1α",
+      cytokine == "IL-1b"  ~ "IL-1β",
+      cytokine == "IL-6"   ~ "IL-6",
+      cytokine == "TNFa"   ~ "TNF-α",
+      cytokine == "MIG"    ~ "MIG",
+      cytokine == "IFNg"   ~ "IFN-γ",
+      cytokine == "IP-10"  ~ "IP-10",
+      cytokine == "MIP-3a" ~ "MIP-3α"
+    ),
+    cytokine = fct_inorder(cytokine)
+  )
+
+ggviolin(
+  cytokine_long,
+  x          = "arm",
+  y          = "conc",
+  color      = "arm",
+  palette    = c("#4A8FE4", "#E86A92"),
+  add        = "jitter",
+  add.params = list(alpha = 0.4, size = 1.2)
+) +
+  facet_wrap(~ cytokine, scales = "free_y", ncol = 4) +
+  stat_compare_means(
+    comparisons = list(c("no_birth_control", "birth_control")),
+    method = "wilcox.test",
+    label  = "p.signif",
+    tip.length = 0
+  ) +
+  scale_y_log10() +
+  labs(
+    title    = "Figure 1. Cytokine concentrations by study arm",
+    subtitle = "Scattered violin plot + Wilcoxon rank-sum test",
+    x = NULL, y = "Concentration (log scale)", color = "Arm"
+  )
+```
+
+---
+
+## Figure 2 — Cytokines across cycle phases
+
+```{r}
+#| label: cytokine-timepoint-panel
+cytokine_long_tp <- plot_data |>
+  select(arm, time_point, `IL-1a`, `IL-1b`, `IL-6`, TNFa, MIG, IFNg, `IP-10`, `MIP-3a`) |>
+  pivot_longer(
+    cols      = -c(arm, time_point),
+    names_to  = "cytokine",
+    values_to = "conc"
+  ) |>
+  mutate(
+    cytokine = case_when(
+      cytokine == "IL-1a"  ~ "IL-1α",
+      cytokine == "IL-1b"  ~ "IL-1β",
+      cytokine == "IL-6"   ~ "IL-6",
+      cytokine == "TNFa"   ~ "TNF-α",
+      cytokine == "MIG"    ~ "MIG",
+      cytokine == "IFNg"   ~ "IFN-γ",
+      cytokine == "IP-10"  ~ "IP-10",
+      cytokine == "MIP-3a" ~ "MIP-3α"
+    ),
+    cytokine = fct_inorder(cytokine),
+    time_point = factor(time_point,
+      levels = c("week_prior", "onset", "end_bleeding", "week_post"))
+  )
+
+ggplot(cytokine_long_tp, aes(x = time_point, y = conc, fill = arm)) +
+  geom_boxplot(alpha = 0.5, outlier.shape = NA, position = position_dodge(0.8)) +
+  geom_point(aes(color = arm), size = 0.8, alpha = 0.4,
+             position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.8)) +
+  facet_wrap(~ cytokine, scales = "free_y", ncol = 4) +
+  scale_y_log10() +
+  labs(
+    title = "Figure 2. Cytokine concentrations across cycle phases by study arm",
+    x = "Cycle phase", y = "Concentration (log scale)",
+    fill = "Arm", color = "Arm"
+  ) +
+  theme(
+    strip.text = element_text(face = "bold"),
+    legend.position = "bottom",
+    axis.text.x = element_text(angle = 20, hjust = 1)
+  )
+```
+
+---
+
+# Cell population comparisons by arm
+
+## Figure 3 — Immune cell counts
+
+```{r}
+#| label: cell-long
+cell_long <- plot_data |>
+  select(arm, neutrophils, non_neutrophils, cd4_t_cells, cd8_t_cells) |>
+  pivot_longer(
+    cols      = -arm,
+    names_to  = "cell_type",
+    values_to = "count"
+  ) |>
+  mutate(
+    cell_type = case_when(
+      cell_type == "neutrophils"      ~ "Neutrophils",
+      cell_type == "non_neutrophils"  ~ "Non-neutrophils",
+      cell_type == "cd4_t_cells"      ~ "CD4⁺ T cells",
+      cell_type == "cd8_t_cells"      ~ "CD8⁺ T cells"
+    ),
+    cell_type = fct_inorder(cell_type)
+  )
+```
+
+```{r}
+#| label: cell-pvals
+cell_pvals <- cell_long |>
+  group_by(cell_type) |>
+  summarise(
+    p = wilcox.test(count ~ arm, data = pick(everything()))$p.value,
+    .groups = "drop"
+  ) |>
+  mutate(
+    p_label = case_when(
+      p < 0.001 ~ "p < 0.001",
+      p < 0.01  ~ sprintf("p = %.3f", p),
+      p < 0.05  ~ sprintf("p = %.3f", p),
+      TRUE      ~ sprintf("p = %.2f", p)
+    )
+  )
+
+cell_pvals
+```
+
+```{r}
+#| label: cell-boxplot-panel
+ggviolin(
+  cell_long,
+  x          = "arm",
+  y          = "count",
+  color      = "arm",
+  palette    = c("#4A8FE4", "#E86A92"),
+  add        = "jitter",
+  add.params = list(alpha = 0.5, size = 1.5)
+) +
+  facet_wrap(~ cell_type, scales = "free_y", ncol = 2) +
+  stat_compare_means(
+    comparisons = list(c("no_birth_control", "birth_control")),
+    method = "wilcox.test",
+    label  = "p.signif",
+    tip.length = 0
+  ) +
+  labs(
+    title    = "Figure 3. Immune cell counts by study arm",
+    subtitle = "Scattered violin plot + Wilcoxon rank-sum test",
+    x = NULL, y = "Cell count", color = "Arm"
+  )
+```
+
+---
+
+## Figure 4 — Cell counts across cycle phases
+
+```{r}
+#| label: cell-timepoint-panel
+cell_long_tp <- plot_data |>
+  select(arm, time_point, neutrophils, non_neutrophils, cd4_t_cells, cd8_t_cells) |>
+  pivot_longer(
+    cols      = -c(arm, time_point),
+    names_to  = "cell_type",
+    values_to = "count"
+  ) |>
+  mutate(
+    cell_type = case_when(
+      cell_type == "neutrophils"      ~ "Neutrophils",
+      cell_type == "non_neutrophils"  ~ "Non-neutrophils",
+      cell_type == "cd4_t_cells"      ~ "CD4⁺ T cells",
+      cell_type == "cd8_t_cells"      ~ "CD8⁺ T cells"
+    ),
+    cell_type = fct_inorder(cell_type),
+    time_point = factor(time_point,
+      levels = c("week_prior", "onset", "end_bleeding", "week_post"))
+  )
+
+ggplot(cell_long_tp, aes(x = time_point, y = count, fill = arm)) +
+  geom_boxplot(alpha = 0.5, outlier.shape = NA, position = position_dodge(0.8)) +
+  geom_point(aes(color = arm), size = 1, alpha = 0.4,
+             position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.8)) +
+  facet_wrap(~ cell_type, scales = "free_y", ncol = 2) +
+  labs(
+    title = "Figure 4. Immune cell counts across cycle phases by study arm",
+    x = "Cycle phase", y = "Cell count",
+    fill = "Arm", color = "Arm"
+  ) +
+  theme(
+    strip.text = element_text(face = "bold"),
+    legend.position = "bottom",
+    axis.text.x = element_text(angle = 20, hjust = 1)
+  )
+```
+
+---
+
+# Linear mixed model — IL-1β by arm, adjusting for cycle phase
+
+```{r}
+#| label: model-il1b
+il1b_data <- plot_data |>
+  mutate(
+    log_il1b   = log10(`IL-1b`),
+    time_point = factor(time_point,
+      levels = c("week_prior", "onset", "end_bleeding", "week_post"))
+  )
+
+# One model, fit once, reported once
+mod_il1b <- lmer(
+  log_il1b ~ arm + time_point + (1 | pid),
+  data = il1b_data
+)
+
+tbl_regression(
+  mod_il1b,
+  label = list(
+    arm        ~ "Birth control arm (ref: birth_control)",
+    time_point ~ "Cycle phase (ref: week_prior)"
+  ),
+  estimate_fun = ~ style_number(.x, digits = 3)
+) |>
+  bold_labels() |>
+  modify_header(label = "**Predictor**") |>
+  modify_caption(
+    "**Table 2. Linear mixed model — predicting log₁₀(IL-1β) concentration**"
+  )
+```
+
+> **What this model tells you:** The coefficient for `no_birth_control` is the
+> estimated difference in IL-1β between arms *after adjusting for cycle phase*.
+> The `time_point` coefficients show how IL-1β changes at each phase relative
+> to `week_prior`. The `(1 | pid)` random intercept accounts for repeated
+> samples from the same participant. Fit once, reported once — no refitting.
+
+---
+
+# Summary Table
+
+```{r}
+#| label: table1-print
+tb1
+```
+
+> **Interpretation guide for Table 1:** Look at the p-value column to see if
+> age, PCOS status, or product use differ between groups. If they do, those
+> variables could be confounders — meaning any immune differences we see might
+> be partly due to those factors rather than birth control itself.
+
+> For Figures 1–4: `stat_compare_means()` from `{ggpubr}` shows the Wilcoxon
+> rank-sum test significance stars. A star means that group difference would be
+> unlikely under the null hypothesis of no real difference (p < 0.05).
+
+```{r}
+#| label: session-info
+sessionInfo()
+```

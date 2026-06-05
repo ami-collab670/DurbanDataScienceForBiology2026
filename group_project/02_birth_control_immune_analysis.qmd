@@ -1,0 +1,336 @@
+---
+title: "Group 2 — Does hormonal birth control alter the immune landscape?"
+subtitle: "Comparing cytokines & immune cell counts across birth control arms and menstrual cycle phases"
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+editor: source
+---
+
+## Biological question
+
+> **Do participants using hormonal birth control have a different immune
+> profile (cytokines and immune cell counts) compared to those not using birth
+> control, and does this difference depend on the phase of the menstrual
+> cycle?**
+
+```{r}
+#| label: setup
+library(tidyverse)
+
+# Make all paths relative to the project root
+knitr::opts_knit$set(root.dir = "/workspaces/DurbanDataScienceForBiology2026")
+```
+
+---
+
+## Load and join the data
+
+```{r}
+#| label: load-data
+sample_ids <- read_csv("data/group_b_menstruation/00_sample_ids_period.csv")
+metadata  <- read_csv("data/group_b_menstruation/01_participant_metadata_period.csv")
+luminex   <- read_csv("data/group_b_menstruation/02_luminex_period.csv")
+flow      <- read_csv("data/group_b_menstruation/03_flow_cytometry_period.csv")
+
+# Join into one tidy table
+dat <- sample_ids |>
+  left_join(metadata, by = "pid", relationship = "many-to-one") |>
+  left_join(luminex, by = "sample_id", relationship = "one-to-many") |>
+  left_join(flow, by = "sample_id", relationship = "many-to-one")
+
+dat
+```
+
+---
+
+## 1. Who is in each arm?
+
+Let's check the balance — how many participants and samples in each arm.
+
+```{r}
+#| label: arm-balance
+# Participants per arm
+dat |>
+  distinct(pid, arm.x) |>
+  count(arm.x) |>
+  rename(participants = n)
+
+# Samples per arm
+dat |>
+  distinct(sample_id, arm.x) |>
+  count(arm.x) |>
+  rename(samples = n)
+```
+
+```{r}
+#| label: arm-age
+dat |>
+  distinct(pid, arm.x, age) |>
+  ggplot(aes(x = arm.x, y = age, fill = arm.x)) +
+  geom_boxplot(alpha = 0.6, outlier.shape = NA) +
+  geom_jitter(width = 0.15, size = 2, alpha = 0.8) +
+  labs(
+    title = "Age distribution by study arm",
+    x = NULL, y = "Age (years)", fill = "Arm"
+  ) +
+  theme_minimal()
+```
+
+---
+
+## 2. Cytokine comparison: birth control vs. no birth control
+
+We have 8 cytokines measured. Let's see which ones differ between the two arms
+across all time points combined.
+
+```{r}
+#| label: cytokine-overview
+# Average concentration per sample, then compare arms
+cytokine_summary <- dat |>
+  group_by(arm.x, cytokine) |>
+  summarise(
+    mean_conc = mean(conc, na.rm = TRUE),
+    sd_conc   = sd(conc, na.rm = TRUE),
+    n         = n(),
+    .groups   = "drop"
+  )
+
+cytokine_summary
+```
+
+```{r}
+#| label: cytokine-barplot
+cytokine_summary |>
+  ggplot(aes(x = cytokine, y = mean_conc, fill = arm.x)) +
+  geom_col(position = position_dodge(0.8), width = 0.7, alpha = 0.85) +
+  geom_errorbar(
+    aes(ymin = mean_conc - sd_conc, ymax = mean_conc + sd_conc),
+    position = position_dodge(0.8), width = 0.3
+  ) +
+  scale_y_log10() +
+  labs(
+    title = "Mean cytokine concentrations by study arm",
+    subtitle = "Error bars = ±1 SD; log scale",
+    x = "Cytokine", y = "Mean concentration (log scale)", fill = "Arm"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+### Statistical test: Wilcoxon rank-sum for each cytokine
+
+We'll use a simple non-parametric test per cytokine (not correcting for multiple
+comparisons here — this is exploratory).
+
+```{r}
+#| label: cytokine-stats
+cytokine_tests <- dat |>
+  group_by(cytokine) |>
+  summarise(
+    p_value = wilcox.test(conc ~ arm.x, data = pick(everything()))$p.value,
+    .groups = "drop"
+  ) |>
+  mutate(
+    significant = if_else(p_value < 0.05, "p < 0.05", "ns"),
+    p_label    = sprintf("%.4f", p_value)
+  )
+
+cytokine_tests
+```
+
+```{r}
+#| label: cytokine-violin
+dat |>
+  ggplot(aes(x = arm.x, y = conc, fill = arm.x)) +
+  geom_violin(alpha = 0.4, trim = FALSE) +
+  geom_jitter(width = 0.15, size = 1, alpha = 0.5) +
+  facet_wrap(~ cytokine, scales = "free_y") +
+  scale_y_log10() +
+  labs(
+    title = "Cytokine distributions by arm (each panel = one cytokine)",
+    subtitle = "Log scale; points are individual sample measurements",
+    x = NULL, y = "Concentration", fill = "Arm"
+  ) +
+  theme_minimal()
+```
+
+---
+
+## 3. Does the cycle phase matter?
+
+Let's see how cytokine levels change across the four time points.
+
+```{r}
+#| label: cytokine-timepoint
+dat |>
+  ggplot(aes(x = time_point, y = conc, fill = arm.x)) +
+  geom_boxplot(alpha = 0.5, outlier.shape = NA) +
+  geom_jitter(width = 0.15, size = 1, alpha = 0.4, aes(color = arm.x)) +
+  facet_wrap(~ cytokine, scales = "free_y") +
+  scale_y_log10() +
+  labs(
+    title = "Cytokine concentrations across cycle phases, split by arm",
+    x = "Cycle phase", y = "Concentration (log scale)",
+    fill = "Arm", color = "Arm"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1))
+```
+
+### Quick test: IL-6 at onset vs. other phases
+
+IL-6 is a key pro-inflammatory cytokine often implicated in menstruation. Let's
+compare it specifically.
+
+```{r}
+#| label: il6-test
+dat |>
+  filter(cytokine == "IL-6") |>
+  mutate(is_onset = time_point == "onset") |>
+  summarise(
+    p_value = wilcox.test(conc ~ is_onset, data = pick(everything()))$p.value,
+    .groups = "drop"
+  )
+```
+
+---
+
+## 4. Immune cell populations
+
+Now let's look at the flow cytometry data — do cell counts differ by arm?
+
+```{r}
+#| label: cell-overview
+# Pivot cell counts longer for plotting
+cell_dat <- dat |>
+  distinct(sample_id, arm.x, time_point,
+           neutrophils, non_neutrophils,
+           cd4_t_cells, cd8_t_cells) |>
+  pivot_longer(
+    cols = c(neutrophils, non_neutrophils, cd4_t_cells, cd8_t_cells),
+    names_to = "cell_type",
+    values_to = "count"
+  )
+
+cell_dat
+```
+
+```{r}
+#| label: cell-boxplot
+cell_dat |>
+  ggplot(aes(x = arm.x, y = count, fill = arm.x)) +
+  geom_boxplot(alpha = 0.5, outlier.shape = NA) +
+  geom_jitter(width = 0.15, size = 1.5, alpha = 0.5) +
+  facet_wrap(~ cell_type, scales = "free_y") +
+  labs(
+    title = "Immune cell counts by study arm",
+    subtitle = "Each point = one sample",
+    x = NULL, y = "Cell count", fill = "Arm"
+  ) +
+  theme_minimal()
+```
+
+### Cell type statistics
+
+```{r}
+#| label: cell-stats
+cell_dat |>
+  group_by(cell_type) |>
+  summarise(
+    p_value = wilcox.test(count ~ arm.x, data = pick(everything()))$p.value,
+    .groups = "drop"
+  ) |>
+  mutate(
+    significant = if_else(p_value < 0.05, "p < 0.05", "ns"),
+    p_label    = sprintf("%.4f", p_value)
+  )
+```
+
+### Cell counts across the cycle
+
+```{r}
+#| label: cell-cycle
+cell_dat |>
+  ggplot(aes(x = time_point, y = count, fill = arm.x)) +
+  geom_boxplot(alpha = 0.5, outlier.shape = NA) +
+  geom_jitter(width = 0.1, size = 1.5, alpha = 0.4, aes(color = arm.x)) +
+  facet_grid(cell_type ~ ., scales = "free_y") +
+  labs(
+    title = "Cell counts across cycle phases by arm",
+    x = "Cycle phase", y = "Count",
+    fill = "Arm", color = "Arm"
+  ) +
+  theme_minimal()
+```
+
+---
+
+## 5. Connecting cytokines and cells
+
+Are cytokines and cell counts correlated? For example, does higher IL-6 relate
+to more neutrophils (both are parts of the innate inflammatory response)?
+
+```{r}
+#| label: cytokine-cell-cor
+# Pick one cytokine and one cell type to explore
+dat |>
+  filter(cytokine == "IL-6") |>
+  ggplot(aes(x = conc, y = neutrophils, color = arm.x)) +
+  geom_point(size = 2.5, alpha = 0.7) +
+  geom_smooth(method = "lm", se = FALSE, alpha = 0.5) +
+  scale_x_log10() +
+  scale_y_log10() +
+  labs(
+    title = "IL-6 vs. neutrophil counts",
+    subtitle = "Log-log scale; coloured by arm",
+    x = "IL-6 concentration", y = "Neutrophil count",
+    color = "Arm"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+#| label: cytokine-cell-cor2
+dat |>
+  filter(cytokine == "MIG") |>
+  ggplot(aes(x = conc, y = cd4_t_cells, color = arm.x)) +
+  geom_point(size = 2.5, alpha = 0.7) +
+  geom_smooth(method = "lm", se = FALSE, alpha = 0.5) +
+  scale_x_log10() +
+  scale_y_log10() +
+  labs(
+    title = "MIG (chemokine) vs. CD4+ T cell counts",
+    subtitle = "MIG attracts T cells — do we see a relationship?",
+    x = "MIG concentration", y = "CD4+ T cells",
+    color = "Arm"
+  ) +
+  theme_minimal()
+```
+
+---
+
+## Summary
+
+| What we looked at | Key finding |
+|-------------------|-------------|
+| **Cytokines by arm** | Which cytokines differ between birth control and no birth control? Check the p-value table in section 2. |
+| **Cytokines by cycle phase** | Does the arm difference change depending on where someone is in their cycle? See the faceted plot in section 3. |
+| **Cell counts by arm** | Are neutrophils, CD4+ or CD8+ T cells different between arms? See sections 4. |
+| **Cytokine–cell correlation** | Do immune mediators and cell counts track together? See section 5. |
+
+### What this means biologically
+
+- **Birth control** suppresses ovulation and alters hormone levels
+  (oestrogen, progesterone), which can shift the immune system.
+- If we see differences in **cytokines** (especially IL-6, TNFa, IFNg) or
+  **cell populations** (neutrophils, T cells) between arms, that's evidence
+  that hormonal contraception modulates immune function.
+- If the difference depends on **cycle phase**, it suggests the immune effects
+  of birth control interact with natural cycle dynamics.

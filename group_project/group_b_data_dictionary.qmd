@@ -1,0 +1,180 @@
+---
+title: "Group B — Menstruation Dataset: Data Dictionary"
+subtitle: "Everything you need to know before analysis"
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+---
+
+## Overview
+
+This project studies the **immune environment of menstrual fluid**.
+Participants donated samples at four time points relative to their period,
+and some use hormonal birth control while others do not. The dataset has
+four CSV files that link together through participant IDs (`pid`) and
+sample IDs (`sample_id`).
+
+Below each file is loaded with `read_csv()` and described column by column.
+
+```{r setup, message=FALSE, warning=FALSE}
+library(tidyverse)
+```
+
+## 00 — Sample IDs (`00_sample_ids_period.csv`)
+
+A **sample** is one menstrual fluid collection from one participant at one
+time point (108 samples from 27 participants). Each row links a
+participant (`pid`) to a lab sample (`sample_id`).
+
+```{r}
+sample_ids <- read_csv("../data/group_b_menstruation/00_sample_ids_period.csv")
+sample_ids
+```
+
+| Column | What it means | Possible values |
+|---|---|---|
+| `pid` | Participant identifier. Links to `01_participant_metadata_period.csv`. | `pid_01` – `pid_27` |
+| `time_point` | When the sample was collected relative to the participant's period. | `onset` (start of bleeding), `end_bleeding`, `week_prior` (one week before), `week_post` (one week after) |
+| `arm` | Whether the participant uses hormonal birth control. | `birth_control`, `no_birth_control` |
+| `sample_id` | Unique lab identifier for the sample. Links to the Luminex and flow cytometry files. | `SAMP001` – `SAMP108` |
+
+```{r}
+# Quick peek: how many samples per time point?
+sample_ids |> count(time_point)
+```
+
+## 01 — Participant metadata (`01_participant_metadata_period.csv`)
+
+Each row is one **participant** (27 total). These are person-level
+characteristics that stay the same across all of a participant's samples.
+
+```{r}
+metadata <- read_csv("../data/group_b_menstruation/01_participant_metadata_period.csv")
+metadata
+```
+
+| Column | What it means | Possible values |
+|---|---|---|
+| `pid` | Participant identifier. | `pid_01` – `pid_27` |
+| `arm` | Birth‑control group. | `birth_control` (15), `no_birth_control` (12) |
+| `age` | Age in years. | 26 – 41 (median 31) |
+| `pcos_status` | Whether the participant has been diagnosed with polycystic ovary syndrome. | `no disease` (13), `pcos` (14) |
+| `period_product` | The menstrual product the participant uses to collect samples. | `tampon` (19), `pad` (4), `menstrual_cup` (4) |
+| `sex` | Participant's sex (self‑reported). | all `female` |
+
+```{r}
+# Summary of participant ages
+metadata |> summary()
+```
+
+## 02 — Luminex cytokine data (`02_luminex_period.csv`)
+
+This is **long-format** data: each row is one **cytokine measurement** for
+one sample. Luminex is a bead‑based assay that measures many proteins
+simultaneously from the same sample. Here it measures 8 cytokines
+(immune‑signalling molecules) in menstrual fluid.
+
+```{r}
+luminex <- read_csv("../data/group_b_menstruation/02_luminex_period.csv")
+luminex
+```
+
+| Column | What it means | Possible values |
+|---|---|---|
+| `sample_id` | Which sample this measurement comes from. Links to `00_sample_ids_period.csv`. | `SAMP001` – `SAMP108` |
+| `cytokine` | Which cytokine / chemokine was measured. 8 markers in total. | See below |
+| `conc` | Measured concentration (units: pg/mL). | Numeric |
+| `limits` | Whether the concentration fell within the assay's detection range. | `not_censored` (measurable), `below_detection_limit` (too low), `above_detect_limit` (too high) |
+
+**The 8 cytokines measured:**
+
+| Cytokine | Full name | Biological role |
+|---|---|---|
+| `IL-1a` | Interleukin‑1 alpha | **Pro‑inflammatory** — tissue damage signalling |
+| `IL-1b` | Interleukin‑1 beta | **Pro‑inflammatory** — fever / inflammation |
+| `IL-6` | Interleukin‑6 | **Pro‑inflammatory** — acute phase response |
+| `TNFa` | Tumour necrosis factor alpha | **Pro‑inflammatory** — cell death signalling |
+| `MIG` | Monokine induced by gamma‑interferon (CXCL9) | **Chemokine** — recruits T cells |
+| `IFNg` | Interferon gamma | **Anti‑viral / macrophage activator** |
+| `IP-10` | Interferon gamma‑induced protein 10 (CXCL10) | **Chemokine** — recruits immune cells |
+| `MIP-3a` | Macrophage inflammatory protein 3 alpha (CCL20) | **Chemokine** — recruits dendritic cells |
+
+```{r}
+# Which cytokines are most often below detection limit?
+luminex |>
+  count(cytokine, limits) |>
+  arrange(cytokine)
+```
+
+## 03 — Flow cytometry cell counts (`03_flow_cytometry_period.csv`)
+
+Flow cytometry counts different **immune cell types** in each sample based
+on surface markers. Each row is one sample.
+
+```{r}
+flow <- read_csv("../data/group_b_menstruation/03_flow_cytometry_period.csv")
+flow
+```
+
+| Column | What it means |
+|---|---|
+| `sample_id` | Which sample. Links to `00_sample_ids_period.csv`. |
+| `live_cd19_negative` | Count of live cells that are **not** CD19⁺ (i.e. all live cells except B cells). |
+| `cd45_negative` | Cells that are **CD45⁻** — not immune cells (e.g. endometrial epithelial/stromal cells). |
+| `cd45_positive` | Cells that are **CD45⁺** — immune cells (leukocytes). |
+| `neutrophils` | First‑responder innate immune cells. |
+| `non_neutrophils` | CD45⁺ cells that are **not** neutrophils (monocytes, NK cells, etc.). |
+| `cd3_negative` | CD45⁺ cells that are **CD3⁻** — immune cells that are not T cells. |
+| `cd3_positive` | Cells that are **CD3⁺** — T lymphocytes. |
+| `cd4_t_cells` | **CD4⁺** T cells ("helper" T cells, coordinate immune response). |
+| `cd8_t_cells` | **CD8⁺** T cells ("cytotoxic" T cells, kill infected cells). |
+
+```{r}
+# Quick hierarchy check: CD45+ should roughly equal neutrophils + non_neutrophils
+flow |>
+  mutate(
+    neutrophil_check = neutrophils + non_neutrophils,
+    diff = cd45_positive - neutrophil_check
+  ) |>
+  select(sample_id, cd45_positive, neutrophil_check, diff) |>
+  summary()
+```
+
+## How the files connect
+
+```
+01_participant_metadata_period.csv          00_sample_ids_period.csv
+        | pid |                                     | pid | sample_id |
+        +------+                                     +-------+---------+
+           |                                             |
+           |               02_luminex_period.csv          |
+           |                    | sample_id | cytokine |  |
+           |                    +-----------+----------+  |
+           +---> 00_sample_ids_period.csv                |
+                     | sample_id | ----------------------+
+                     +-----------+
+                     |
+                     +---------------> 03_flow_cytometry_period.csv
+                                          | sample_id | cell counts |
+                                          +-----------+-------------+
+```
+
+1. **`00_sample_ids_period.csv`** is the bridge: it maps `pid` ➔ `sample_id`,
+   telling you which participant a sample came from and when it was collected.
+2. **`01_participant_metadata_period.csv`** gives you fixed info about each
+   person (age, PCOS status, product used).
+3. **`02_luminex_period.csv`** has multiple rows per sample (one per cytokine).
+4. **`03_flow_cytometry_period.csv`** has one row per sample with cell counts.
+
+```{r}
+# Join everything together for analysis
+combined <- sample_ids |>
+  left_join(metadata, by = "pid") |>
+  left_join(flow, by = "sample_id") |>
+  left_join(luminex, by = "sample_id")
+
+# Show one participant's complete data
+combined |> filter(pid == "pid_01") |> glimpse()
+```

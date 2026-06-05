@@ -29,8 +29,13 @@ ggplot(table_02, aes(x = ph, y = nugent_score, color = arm)) +
 **Plot 1 (above). Answer in plain words:**
 
 1. What is the mark?
+scattered points
 2. What mark property comes from what column?
+- x position: ph
+- y position: nugent_score
+- color: arm
 3. How many rows of data made each mark?
+Each point is one row of data, so the number of rows is the number of points.
 
 ```{r}
 #| echo: false
@@ -45,6 +50,9 @@ ggplot(table_02, aes(x = arm, y = ph, fill = arm)) +
 **Sketch.** Draw on paper or describe in words a plot that answers "does pH differ between treatment arms?" Name the mark, the mappings, and how many rows make each mark.
 
 *Your sketch / description:*
+- Mark: Boxplot
+- Mappings: x = arm, y = ph, fill = arm
+- Rows: Each boxplot represents one treatment arm, with the height of the box indicating the distribution of pH values.
 
 ## Part 2 — Build the plot
 
@@ -52,34 +60,48 @@ Each step adds one piece on top of the previous plot. Run after each.
 
 ```{r}
 # step 1: ggplot(table_02, aes(x = ph, y = nugent_score)) + geom_point()
+ggplot(table_02, aes(x = ph, y = nugent_score)) + geom_point()
 ```
 
 ```{r}
 # step 2: swap geom_point() for geom_jitter()
-```
+ggplot(table_02, aes(x = ph, y = nugent_score)) + geom_jitter()
 
 ```{r}
 # step 3: add aes(color = arm)
+ggplot(table_02, aes(x = ph, y = nugent_score, color = arm)) + geom_jitter()
 ```
 
 ```{r}
 # step 4: switch to a boxplot of ph by arm: aes(x = arm, y = ph) + geom_boxplot()
+ggplot(table_02, aes(x = arm, y = ph)) + geom_boxplot()
 ```
 
 ```{r}
 # step 5a: aes(fill = arm) — mapping
+ggplot(table_02, aes(x = arm, y = ph, fill = arm)) + geom_boxplot()
+
+
 ```
 
 ```{r}
 # step 5b: fill = "navyblue" outside aes() — parameter
+ggplot(table_02, aes(x = arm, y = ph)) + geom_boxplot(fill = "navyblue")
 ```
 
 ```{r}
 # step 6: add labs(x = "Treatment arm", y = "Vaginal pH", fill = "Arm")
+ggbeeswarm::ggbeeswarm(table_02, aes(x = arm, y = ph, fill = arm)) + 
+  geom_boxplot() + 
+  labs(x = "Treatment arm", y = "Vaginal pH", fill = "Arm")
 ```
 
 ```{r}
 # step 7: add facet_wrap(~ time_point)
+ggbeeswarm::ggbeeswarm(table_02, aes(x = arm, y = ph, fill = arm)) + 
+  geom_boxplot() + 
+  labs(x = "Treatment arm", y = "Vaginal pH", fill = "Arm") +
+  facet_wrap(~ time_point)
 ```
 
 ## Part 3 — Reach (optional)
@@ -94,4 +116,8 @@ Produce a polished version of the final boxplot:
 
 ```{r}
 # reach: the polished final figure
+ggbeeswarm::ggbeeswarm(table_02, aes(x = arm, y = ph, fill = arm)) + 
+  geom_boxplot() + 
+  labs(x = "Treatment arm", y = "Vaginal pH", fill = "Arm") +
+  facet_wrap(~ time_point)
 ```

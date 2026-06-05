@@ -1,0 +1,184 @@
+---
+title: "Step 1: Summary tables with p-values"
+subtitle: "Immune cell changes across the menstrual cycle by PCOS status"
+author: "Group B — Durban Data Science for Biology 2026"
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+editor: source
+---
+
+## 1. Load and join the data
+
+We'll read all four CSV files and join them together:
+
+- `00_sample_ids_period.csv` — links each sample to a participant, time point, and study arm
+- `01_participant_metadata_period.csv` — participant info (age, PCOS status, etc.)
+- `03_flow_cytometry_period.csv` — immune cell counts for each sample
+
+```{r}
+library(tidyverse)
+
+# Read the files
+samples   <- read_csv("../data/group_b_menstruation/00_sample_ids_period.csv")
+meta      <- read_csv("../data/group_b_menstruation/01_participant_metadata_period.csv")
+flow      <- read_csv("../data/group_b_menstruation/03_flow_cytometry_period.csv")
+
+# Join them: samples → meta → flow
+# Note: both samples and meta have an "arm" column (birth_control vs no_birth_control).
+# We keep sample-level "arm" and rename metadata "arm" as "arm_meta".
+flow_joined <- samples |>
+  left_join(meta, by = "pid", suffix = c("", "_meta")) |>
+  left_join(flow, by = "sample_id")
+
+glimpse(flow_joined)
+```
+
+---
+
+## 2. Reshape to long format
+
+Each cell type is currently a separate column. To analyse them all with the same
+code, we'll reshape to **long format**: one row per sample per cell type.
+
+```{r}
+flow_long <- flow_joined |>
+  # Pick the columns we need
+  select(sample_id, pid, time_point, arm, pcos_status,
+         live_cd19_negative, cd45_negative, cd45_positive,
+         neutrophils, non_neutrophils,
+         cd3_negative, cd3_positive, cd4_t_cells, cd8_t_cells) |>
+  # Reshape: all cell type columns go into "cell_type" and "cell_count"
+  pivot_longer(
+    cols      = c(live_cd19_negative:cd8_t_cells),
+    names_to  = "cell_type",
+    values_to = "cell_count"
+  )
+
+glimpse(flow_long)
+```
+
+Now we have **9 cell types × 108 samples = 972 rows**.
+
+---
+
+## 3. Summary table with p-values
+
+For each cell type, we want:
+
+- Mean and SD at each time point, split by PCOS status
+- A p-value for the **time × PCOS interaction** — does the pattern across the
+  cycle differ between people with PCOS vs. without?
+
+We'll use a simple two-way ANOVA for each cell type and extract the interaction
+p-value.
+
+```{r}
+# Function to run ANOVA for one cell type and get the interaction
+# p-value: does the pattern across the cycle differ by PCOS status?
+get_interaction_p <- function(data, cell) {
+  dat <- data |> filter(cell_type == cell)
+  m <- aov(cell_count ~ time_point * pcos_status, data = dat)
+  summary(m)[[1]]["time_point:pcos_status", "Pr(>F)"]
+}
+
+# Get p-values for each cell type
+cell_types <- unique(flow_long$cell_type)
+p_values <- map_dbl(cell_types, ~ get_interaction_p(flow_long, .x))
+
+p_formatted <- case_when(
+  p_values < 0.001 ~ "< 0.001",
+  p_values < 0.01  ~ sprintf("%.3f", p_values),
+  TRUE             ~ sprintf("%.2f", p_values)
+)
+
+# Build the summary table
+summary_table <- flow_long |>
+  group_by(cell_type, time_point, pcos_status) |>
+  summarise(
+    mean_count = mean(cell_count),
+    sd_count   = sd(cell_count),
+    n          = n(),
+    .groups    = "drop"
+  ) |>
+  mutate(
+    mean_count = round(mean_count, 0),
+    sd_count   = round(sd_count, 0)
+  )
+
+# Reshape to wide: one row per cell type, columns for each time_point / pcos combo
+summary_wide <- summary_table |>
+  unite("mean_sd", mean_count, sd_count, sep = " ± ") |>
+  unite("label", time_point, pcos_status, sep = " / ") |>
+  select(-n) |>
+  pivot_wider(names_from = label, values_from = mean_sd)
+
+# Add p-values
+summary_final <- summary_wide |>
+  mutate(
+    `p-value (time x PCOS)` = p_formatted
+  )
+
+summary_final |>
+  knitr::kable(format = "html")
+```
+```
+
+### Interpreting the table
+
+- Each row is one **cell type**.
+- The columns show **mean cell count ± SD** at each time point, split by PCOS
+  status (`pcos` / `no disease`).
+- The **p-value** tests the **interaction**: *does the pattern across the cycle
+  differ between PCOS and no-PCOS participants?*
+
+A small p-value (e.g. `< 0.05`) suggests that the menstrual cycle pattern for
+that cell type is different in people with PCOS compared to those without.
+
+---
+
+## 4. Visual check: quick boxplots
+
+Let's also get a quick visual sense of the data for each cell type.
+
+```{r}
+flow_long |>
+  ggplot(aes(x = time_point, y = cell_count, fill = pcos_status)) +
+  geom_boxplot(alpha = 0.6) +
+  facet_wrap(~ cell_type, scales = "free_y") +
+  labs(
+    title    = "Immune cell counts across the menstrual cycle by PCOS status",
+    x        = "Time point",
+    y        = "Cell count",
+    fill     = "PCOS status"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+### What to look for
+
+- Do any cell types show a clear rise or fall across the 4 time points?
+- Are the lines/patterns different for the two PCOS groups?
+- Which cell types have small p-values in the table above?
+
+```{r}
+# Also look at the direction of change: line plot of means
+flow_long |>
+  group_by(cell_type, time_point, pcos_status) |>
+  summarise(mean_count = mean(cell_count), .groups = "drop") |>
+  ggplot(aes(x = time_point, y = mean_count,
+             colour = pcos_status, group = pcos_status)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  facet_wrap(~ cell_type, scales = "free_y") +
+  labs(
+    title    = "Mean immune cell counts across the cycle",
+    x        = "Time point",
+    y        = "Mean cell count",
+    colour   = "PCOS status"
+  ) +
+  theme_minimal()
+```

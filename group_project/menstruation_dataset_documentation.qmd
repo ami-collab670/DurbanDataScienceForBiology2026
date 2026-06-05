@@ -1,0 +1,278 @@
+---
+title: "Menstruation Dataset — Group B Documentation"
+subtitle: "Exploring immune and cellular changes across the menstrual cycle"
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{r setup}
+library(tidyverse)
+
+# Read all four CSV files (paths are relative to this notebook)
+sample_ids    <- read_csv("../data/group_b_menstruation/00_sample_ids_period.csv")
+participants  <- read_csv("../data/group_b_menstruation/01_participant_metadata_period.csv")
+luminex       <- read_csv("../data/group_b_menstruation/02_luminex_period.csv")
+flow_cyt      <- read_csv("../data/group_b_menstruation/03_flow_cytometry_period.csv")
+```
+
+## Overview
+
+This dataset explores how the **immune system in the female reproductive
+tract** changes across the menstrual cycle, and whether **hormonal birth
+control** or **PCOS** (polycystic ovary syndrome) affect those changes.
+
+**Study design — quick summary:**
+- **108 samples** from **27 participants** (all female)
+- Each participant provided **~4 samples** across the menstrual cycle at
+  different time points
+- Participants are grouped by **arm**: `birth_control` vs `no_birth_control`
+- The lab measured **cytokines** (immune signalling proteins) via Luminex and
+  **immune cell types** via flow cytometry
+
+---
+
+## File 1: `00_sample_ids_period.csv`
+
+**What one row represents:** A single biological sample taken from one
+participant at one time point in their menstrual cycle.
+
+```{r file1-peek}
+sample_ids
+```
+
+| Column | Description |
+|---|---|
+| `pid` | Anonymised participant ID (`pid_01` to `pid_27`). Links to the participant metadata file. |
+| `time_point` | When during the menstrual cycle the sample was taken: `onset` (start of menstruation), `end_bleeding` (just after menstruation ends), `week_prior` (one week *before* the next period), or `week_post` (one week *after* the period ends). |
+| `arm` | Study group: `birth_control` (uses hormonal birth control) or `no_birth_control` (does not use hormonal birth control). |
+| `sample_id` | Unique identifier for this specific sample (`SAMP001` to `SAMP108`). This is the key used to link to Luminex and flow cytometry results. |
+
+```{r file1-check}
+# How many samples per participant?
+sample_ids |>
+  count(pid, name = "samples_per_participant") |>
+  count(samples_per_participant, name = "num_participants")
+```
+
+> Most participants contributed 4 samples (one at each time point), though
+> some have slightly more or fewer.
+
+```{r file1-timepoints}
+# Check the time point distribution
+sample_ids |>
+  count(time_point, arm)
+```
+
+---
+
+## File 2: `01_participant_metadata_period.csv`
+
+**What one row represents:** One participant in the study, with their
+demographic and health information.
+
+```{r file2-peek}
+participants
+```
+
+| Column | Description |
+|---|---|
+| `pid` | Anonymised participant ID — same IDs as in the sample IDs file. |
+| `arm` | Study group: `birth_control` or `no_birth_control`. |
+| `age` | Age of the participant in years (range: 26–41). |
+| `pcos_status` | Whether the participant has been diagnosed with **PCOS** (polycystic ovary syndrome) — `pcos` or `no disease`. PCOS is a hormonal disorder that can affect the menstrual cycle and immune system. |
+| `period_product` | Type of menstrual product used: `tampon`, `pad`, or `menstrual_cup`. |
+| `sex` | All participants are `female`. |
+
+```{r file2-summary}
+# Participant characteristics by arm
+participants |>
+  group_by(arm) |>
+  summarise(
+    n            = n(),
+    mean_age     = mean(age, na.rm = TRUE),
+    n_pcos       = sum(pcos_status == "pcos"),
+    n_tampon     = sum(period_product == "tampon"),
+    n_pad        = sum(period_product == "pad"),
+    n_cup        = sum(period_product == "menstrual_cup")
+  )
+```
+
+---
+
+## File 3: `02_luminex_period.csv`
+
+**What one row represents:** The concentration of **one cytokine** measured in
+one sample. This file is in **long format** — each sample appears 8 times (once
+per cytokine).
+
+```{r file3-peek}
+luminex
+```
+
+| Column | Description |
+|---|---|
+| `sample_id` | Unique sample identifier — matches `sample_id` in File 1. |
+| `cytokine` | Name of the immune marker being measured. The 8 cytokines are: **IL-1a**, **IL-1b**, **IL-6**, **TNFa**, **MIG**, **IFNg**, **IP-10**, and **MIP-3a**. These are signalling proteins that immune cells use to communicate — higher levels often indicate more inflammation. |
+| `conc` | Measured concentration in pg/mL. |
+| `limits` | Whether the measurement was reliable: `not_censored` (within the quantifiable range), `below_detection_limit` (too low to measure), or `above_detect_limit` (too high to measure). Values that are not `not_censored` should be treated as approximate. |
+
+```{r file3-visualise}
+# Join with sample info to compare birth control vs no birth control
+luminex_with_arm <- luminex |>
+  left_join(sample_ids, by = "sample_id")
+
+# Boxplots by arm
+ggplot(luminex_with_arm, aes(x = arm, y = conc + 0.01, fill = arm)) +
+  geom_boxplot(alpha = 0.6) +
+  facet_wrap(~cytokine, scales = "free_y") +
+  scale_y_log10() +
+  labs(
+    title = "Cytokine concentrations: birth control vs no birth control",
+    y = "Concentration pg/mL (log scale)",
+    x = NULL
+  ) +
+  theme_minimal()
+```
+
+```{r file3-timepoint}
+# Are there patterns across the menstrual cycle?
+ggplot(luminex_with_arm, aes(x = time_point, y = conc + 0.01, fill = arm)) +
+  geom_boxplot(alpha = 0.5, outlier.size = 0.5) +
+  facet_wrap(~cytokine, scales = "free_y") +
+  scale_y_log10() +
+  labs(
+    title = "Cytokine levels across the menstrual cycle",
+    y = "Concentration pg/mL (log scale)",
+    x = "Time point"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+---
+
+## File 4: `03_flow_cytometry_period.csv`
+
+**What one row represents:** The **cell counts** from flow cytometry for one
+sample. Flow cytometry identifies and counts different types of immune cells
+by their surface markers (proteins displayed on the cell surface).
+
+```{r file4-peek}
+flow_cyt
+```
+
+| Column | Description |
+|---|---|
+| `sample_id` | Unique sample identifier — matches `sample_id` in File 1. |
+| `live_cd19_negative` | Number of live cells that are **CD19-negative** (CD19 is a marker for B-cells, so these are all live cells *except* B-cells). |
+| `cd45_negative` | Number of **CD45-negative** cells — CD45 is a marker present on all immune cells, so these are non-immune cells (e.g. epithelial cells, stromal cells). |
+| `cd45_positive` | Number of **CD45-positive** cells — this is the total count of **immune cells** (white blood cells) in the sample. |
+| `neutrophils` | Count of **neutrophils**, a type of immune cell that is the first responder to infection. |
+| `non_neutrophils` | Immune cells that are **not neutrophils** (includes macrophages, dendritic cells, etc.). |
+| `cd3_negative` | Cells that are **CD3-negative** (not T-cells). |
+| `cd3_positive` | Cells that are **CD3-positive** — this is the total **T-cell** count. |
+| `cd4_t_cells` | **Helper T-cells** (CD4+). These coordinate the immune response by signalling to other cells. |
+| `cd8_t_cells` | **Cytotoxic T-cells** (CD8+). These kill infected or abnormal cells directly. |
+
+```{r file4-visualise}
+# Join with sample info
+flow_with_arm <- flow_cyt |>
+  left_join(sample_ids, by = "sample_id") |>
+  # Calculate proportions
+  mutate(
+    neutrophil_pct = neutrophils / cd45_positive * 100,
+    cd4_to_cd8_ratio = cd4_t_cells / cd8_t_cells
+  )
+
+# Compare major immune cell types by arm
+flow_long <- flow_with_arm |>
+  select(sample_id, arm, time_point, cd45_positive, neutrophils,
+         cd3_positive, cd4_t_cells, cd8_t_cells) |>
+  pivot_longer(
+    cols = c(cd45_positive, neutrophils, cd3_positive, cd4_t_cells, cd8_t_cells),
+    names_to = "cell_type",
+    values_to = "cell_count"
+  )
+
+ggplot(flow_long, aes(x = arm, y = cell_count + 1, fill = arm)) +
+  geom_boxplot(alpha = 0.6) +
+  facet_wrap(~cell_type, scales = "free_y") +
+  scale_y_log10() +
+  labs(
+    title = "Immune cell counts by study arm",
+    y = "Cell count (log scale)",
+    x = NULL
+  ) +
+  theme_minimal()
+```
+
+```{r file4-cd4-cd8}
+# CD4:CD8 ratio (important indicator of immune health)
+ggplot(flow_with_arm, aes(x = arm, y = cd4_to_cd8_ratio, fill = arm)) +
+  geom_boxplot(alpha = 0.6) +
+  geom_hline(yintercept = 1, linetype = "dashed", alpha = 0.5) +
+  labs(
+    title = "CD4:CD8 T-cell ratio by arm",
+    subtitle = "A ratio above 1 is typical in healthy individuals",
+    y = "CD4 / CD8 ratio",
+    x = NULL
+  ) +
+  theme_minimal()
+```
+
+---
+
+## How the files connect
+
+```{r schema}
+knitr::kable(data.frame(
+  File = c("00_sample_ids_period.csv",
+           "01_participant_metadata_period.csv",
+           "02_luminex_period.csv",
+           "03_flow_cytometry_period.csv"),
+  `Primary key` = c("sample_id (and pid)",
+                    "pid",
+                    "sample_id",
+                    "sample_id"),
+  `Links to` = c("→ participant_metadata via pid\n→ Luminex & flow_cyt via sample_id",
+                 "→ sample_ids via pid",
+                 "→ sample_ids via sample_id",
+                 "→ sample_ids via sample_id"),
+  check.names = FALSE
+))
+```
+
+```{r combined-df}
+# Build a combined dataset
+all_data <- sample_ids |>
+  left_join(participants, by = c("pid", "arm")) |>
+  left_join(luminex, by = "sample_id") |>
+  left_join(flow_cyt, by = "sample_id")
+
+# Preview
+all_data
+```
+
+## Key research questions this data can answer
+
+1.  **Does hormonal birth control change immune function across the menstrual
+    cycle?** Compare cytokine levels and immune cell counts between
+    `birth_control` and `no_birth_control` groups at each time point.
+
+2.  **Does PCOS affect the immune profile?** Compare participants with and
+    without PCOS across cytokine and flow cytometry measurements.
+
+3.  **How do cytokines and immune cell types relate to each other?** For
+    example, do samples with higher neutrophil counts also have higher IL-6 or
+    IL-1b levels?
+
+4.  **What patterns change across the menstrual cycle?** Look at how cytokine
+    levels or cell counts shift from `onset` → `end_bleeding` → `week_post` →
+    `week_prior`.

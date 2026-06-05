@@ -24,31 +24,57 @@ library(here)
 ## Part 1 — Run a chunk, write a sentence, render
 
 ```{r}
-# your code here
+"Welcome to R for Biology"
 ```
 
 ## Part 2 — Read the data and look at it
 
 ```{r}
-# your code here
+"Reading instructional dataset"
+table_02<-read_csv("data/instructional_dataset/02_visit_clinical_measurements_UKZN_workshop_2023.csv")
+table_02
 ```
 
 ## Part 3 — Pull out columns and summarise them
 
 ```{r}
 # your code here
+"Pulling out columns from table_02 and generating summary"
+table_02 %>%
+  select(nugent_score, crp_blood, ph) %>%
+  summary()
 ```
+'''{
+```{r}
+#| fig-width: 5
+#| fig-height: 3
+
+library(tidyverse)
+library(here)
+```
+}
+
 
 ## Part 4 — Build something with Pi
 
 ```{r}
-# your code here
+#| fig-width: 5
+#| fig-height: 3
+
+library(tidyverse)
+library(here)
+
+ggplot(table_02,
+       aes(x = ph, y = nugent_score, col = arm)) +
+  geom_point()
 ```
 
 ## Capstone — make it your own
 
 ```{r}
-# your code here
+placeboarm = table_02 |>
+filter(arm =="placebo")
+placeboarm
 ```
 
 ## Before you go

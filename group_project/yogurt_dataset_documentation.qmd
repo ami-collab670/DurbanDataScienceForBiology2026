@@ -1,0 +1,239 @@
+---
+title: "Yogurt Dataset — Group A Documentation"
+subtitle: "Exploring the effect of yogurt consumption on the vaginal microbiome after antibiotics"
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{r setup}
+library(tidyverse)
+
+# Read all four CSV files
+sample_ids    <- read_csv("../data/group_a_yogurt/00_sample_ids_yogurt.csv")
+participants  <- read_csv("../data/group_a_yogurt/01_participant_metadata_yogurt.csv")
+qpcr          <- read_csv("../data/group_a_yogurt/02_qpcr_results_yogurt.csv")
+luminex       <- read_csv("../data/group_a_yogurt/03_luminex_results_yogurt.csv")
+```
+
+## Overview
+
+This dataset comes from a study investigating whether eating **yogurt** helps
+restore a healthy vaginal microbiome after antibiotic treatment. There are four
+CSV files, linked together by participant IDs (`pid`) and sample IDs
+(`sample_id`).
+
+**Study design — quick summary:**
+- **102 samples** from **51 participants** (women)
+- Each participant provided **two samples**: one at **baseline** (before
+  antibiotics) and one **after taking antibiotics**
+- Participants were assigned to one of two **arms** (groups):
+  - **yogurt** — ate yogurt during the study
+  - **unchanged_diet** — control group, no dietary change
+- The lab measured **bacteria** via qPCR and **immune markers** (cytokines) via
+  Luminex
+
+---
+
+## File 1: `00_sample_ids_yogurt.csv`
+
+**What one row represents:** A single biological sample taken from one
+participant at one time point.
+
+```{r file1-peek}
+sample_ids
+```
+
+| Column | Description |
+|---|---|
+| `pid` | Anonymised participant ID (`pid_01` to `pid_51`). Links to the participant metadata file. |
+| `time_point` | When the sample was taken — either `baseline` (before antibiotics) or `after_antibiotic` (after the antibiotic course). Each participant appears twice, once for each time point. |
+| `arm` | Which study group the participant was assigned to — `yogurt` (ate yogurt) or `unchanged_diet` (control). |
+| `sample_id` | Unique identifier for this specific sample (e.g. `YOG002`, `UNCH001`). The prefix tells you the arm (`YOG` = yogurt, `UNCH` = unchanged diet). This is the key used to link to qPCR and Luminex results. |
+
+```{r file1-check}
+# Verify: each participant has exactly 2 samples (baseline + after_antibiotic)
+sample_ids |>
+  count(pid) |>
+  count(n, name = "num_participants")
+```
+
+> Every participant contributed 2 samples, one at each time point.
+
+---
+
+## File 2: `01_participant_metadata_yogurt.csv`
+
+**What one row represents:** One participant in the study, with their
+demographic and behavioural information.
+
+```{r file2-peek}
+participants
+```
+
+| Column | Description |
+|---|---|
+| `pid` | Anonymised participant ID — same IDs as in the sample IDs file. |
+| `arm` | Study group: `yogurt` or `unchanged_diet`. |
+| `days_since_last_sex` | Number of days since the participant last had sexual intercourse. |
+| `birth_control` | Type of hormonal birth control — either `Depoprovera` (an injectable contraceptive) or `no hormonal birth control`. |
+| `age` | Age of the participant in years (range: 24–37). |
+| `education` | Highest education level: `less than grade 9`, `grade 10-12, not matriculated`, `grade 10-12, matriculated`, or `post-secondary`. |
+| `sex` | All participants are `female` (this is a study of the vaginal microbiome). |
+
+```{r file2-summary}
+# Quick summary of participant characteristics by arm
+participants |>
+  group_by(arm) |>
+  summarise(
+    n               = n(),
+    mean_age        = mean(age, na.rm = TRUE),
+    min_age         = min(age),
+    max_age         = max(age),
+    n_depoprovera   = sum(birth_control == "Depoprovera"),
+    median_sex_days = median(days_since_last_sex, na.rm = TRUE)
+  )
+```
+
+---
+
+## File 3: `02_qpcr_results_yogurt.csv`
+
+**What one row represents:** Quantitative PCR (qPCR) results measuring
+bacterial DNA in one sample. qPCR tells us how many copies of bacterial genes
+are present — a proxy for how much of each bacterium is there.
+
+```{r file3-peek}
+qpcr
+```
+
+| Column | Description |
+|---|---|
+| `sample_id` | Unique sample identifier — matches `sample_id` in File 1. |
+| `qpcr_bacteria` | **Total bacterial load** — number of 16S rRNA gene copies detected. This represents all bacteria combined. Larger numbers = more bacteria overall. |
+| `qpcr_crispatus` | Amount of *Lactobacillus crispatus* specifically. This is a **beneficial** vaginal bacterium associated with a healthy microbiome. |
+| `qpcr_iners` | Amount of *Lactobacillus iners* specifically. This species is common in the vagina but is less protective than *L. crispatus* and can be associated with a less stable microbiome. |
+
+```{r file3-visualise}
+# Join with sample info to compare yogurt vs control
+qpcr_with_arm <- qpcr |>
+  left_join(sample_ids, by = "sample_id")
+
+# Side-by-side boxplots for the three qPCR measures
+qpcr_long <- qpcr_with_arm |>
+  pivot_longer(
+    cols = starts_with("qpcr_"),
+    names_to = "target",
+    values_to = "gene_copies"
+  ) |>
+  mutate(target = recode(target,
+    qpcr_bacteria = "Total bacteria",
+    qpcr_crispatus = "L. crispatus",
+    qpcr_iners = "L. iners"
+  ))
+
+ggplot(qpcr_long, aes(x = arm, y = gene_copies + 1, fill = arm)) +
+  geom_boxplot(alpha = 0.6) +
+  facet_wrap(~target, scales = "free_y") +
+  scale_y_log10() +
+  labs(
+    title = "Bacterial abundance by study arm",
+    y = "Gene copies (log scale)",
+    x = NULL
+  ) +
+  theme_minimal()
+```
+
+---
+
+## File 4: `03_luminex_results_yogurt.csv`
+
+**What one row represents:** The concentration of **one cytokine** measured in
+one sample. Because each sample has 10 cytokines measured, this file is in
+**long format** — each sample appears 10 times (once per cytokine).
+
+```{r file4-peek}
+luminex
+```
+
+| Column | Description |
+|---|---|
+| `sample_id` | Unique sample identifier — matches `sample_id` in File 1. |
+| `cytokine` | Name of the immune marker (cytokine/chemokine) being measured. The 10 markers are: **IL-1a**, **IL-1b**, **IL-6**, **IL-8**, **IL-10**, **TNFa**, **IFN-Y**, **IP-10**, **MIG**, and **MIP-3a**. These are signalling proteins that the immune system uses to communicate — higher levels often mean more inflammation. |
+| `conc` | Measured concentration (in pg/mL, presumably). |
+| `limits` | Whether the measurement was `within limits` (reliable) or `out of range` (either too low to detect or above the quantifiable range). "Out of range" values should be treated with caution. |
+
+```{r file4-visualise}
+# Join with sample info to compare arms
+luminex_with_arm <- luminex |>
+  left_join(sample_ids, by = "sample_id")
+
+# Boxplot of all cytokines comparing yogurt vs unchanged diet
+ggplot(luminex_with_arm, aes(x = arm, y = conc + 0.01, fill = arm)) +
+  geom_boxplot(alpha = 0.6) +
+  facet_wrap(~cytokine, scales = "free_y") +
+  scale_y_log10() +
+  labs(
+    title = "Cytokine concentrations by study arm",
+    y = "Concentration pg/mL (log scale)",
+    x = NULL
+  ) +
+  theme_minimal()
+```
+
+---
+
+## How the files connect
+
+```{r schema}
+# Show the relationships between files
+# sample_ids is the central hub
+knitr::kable(data.frame(
+  File = c("00_sample_ids_yogurt.csv",
+           "01_participant_metadata_yogurt.csv",
+           "02_qpcr_results_yogurt.csv",
+           "03_luminex_results_yogurt.csv"),
+  `Primary key` = c("sample_id (and pid)",
+                    "pid",
+                    "sample_id",
+                    "sample_id"),
+  `Links to` = c("→ participant_metadata via pid\n→ qPCR & Luminex via sample_id",
+                 "→ sample_ids via pid",
+                 "→ sample_ids via sample_id",
+                 "→ sample_ids via sample_id"),
+  check.names = FALSE
+))
+```
+
+```{r combined-df}
+# Build a combined dataset joining all four files
+all_data <- sample_ids |>
+  left_join(participants, by = c("pid", "arm")) |>
+  left_join(qpcr, by = "sample_id") |>
+  left_join(luminex, by = "sample_id")
+
+# Preview the combined dataset
+all_data
+```
+
+## Key research questions this data can answer
+
+1.  **Does yogurt consumption change bacterial abundance after antibiotics?**
+    Compare the change in *L. crispatus* and *L. iners* from baseline to
+    after-antibiotic between the yogurt and control groups.
+
+2.  **Does yogurt affect inflammatory markers?** Compare cytokine levels
+    between the two arms, especially after antibiotics.
+
+3.  **Is there a relationship between bacterial composition and immune
+    markers?** For example, do samples with more *L. crispatus* have lower
+    levels of inflammatory cytokines like IL-8 or TNFa?
+
+4.  **Do participant characteristics matter?** Does age, birth control use, or
+    time since last sex affect the microbiome or the response to yogurt?

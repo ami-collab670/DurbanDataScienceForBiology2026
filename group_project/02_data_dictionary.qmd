@@ -1,0 +1,179 @@
+---
+title: "Group 2 — Menstruation Dataset: Data Dictionary"
+subtitle: "Exploring the four CSV files in `data/group_b_menstruation/`"
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+editor: source
+---
+
+## Overview
+
+This notebook reads and describes all four CSV files for **Group 2** (menstruation
+study). Each section loads one file with **tidyverse** and explains what a single
+row stands for and what every column means.
+
+```{r}
+#| label: setup
+library(tidyverse)
+
+# Make all paths relative to the project root
+knitr::opts_knit$set(root.dir = "/workspaces/DurbanDataScienceForBiology2026")
+```
+
+---
+
+## File 1 — Sample IDs (`00_sample_ids_period.csv`)
+
+```{r}
+#| label: load-sample-ids
+sample_ids <- read_csv("data/group_b_menstruation/00_sample_ids_period.csv")
+sample_ids
+```
+
+### What a row represents
+
+Each row is one **biological sample** collected from a participant at a specific
+time point in her menstrual cycle, in one of two study arms (birth control vs.
+no birth control).
+
+### Column dictionary
+
+| Column | Type | Meaning |
+|--------|------|---------|
+| `pid` | character | **Participant ID** — a unique code for each person in the study (e.g. `pid_01`, `pid_12`). The same participant can appear in multiple rows (different time points). |
+| `time_point` | character | **When in the menstrual cycle the sample was taken**. One of four values: `week_prior` (week before onset), `onset` (start of bleeding), `end_bleeding` (end of period), `week_post` (one week after). |
+| `arm` | character | **Study arm** — whether the participant uses hormonal birth control (`birth_control`) or not (`no_birth_control`). |
+| `sample_id` | character | **Unique sample identifier** (e.g. `SAMP001`). This is the key used to join with the Luminex and flow cytometry tables. |
+
+```{r}
+#| label: glimpse-sample-ids
+glimpse(sample_ids)
+```
+
+---
+
+## File 2 — Participant Metadata (`01_participant_metadata_period.csv`)
+
+```{r}
+#| label: load-metadata
+metadata <- read_csv("data/group_b_menstruation/01_participant_metadata_period.csv")
+metadata
+```
+
+### What a row represents
+
+Each row is one **study participant** (one person). Every participant has a
+single row with her demographic and health information.
+
+### Column dictionary
+
+| Column | Type | Meaning |
+|--------|------|---------|
+| `pid` | character | **Participant ID** — same codes used in the sample-ids file. |
+| `arm` | character | **Study arm** — `birth_control` or `no_birth_control`. |
+| `age` | double | **Age in years** (range 26–41). |
+| `pcos_status` | character | **Polycystic ovary syndrome status** — `no disease` or `pcos`. |
+| `period_product` | character | **Menstrual product used** — `tampon`, `pad`, or `menstrual_cup`. |
+| `sex` | character | **Sex of participant** — all rows are `female`. |
+
+```{r}
+#| label: summary-metadata
+summary(metadata)
+```
+
+---
+
+## File 3 — Luminex Cytokine Results (`02_luminex_period.csv`)
+
+```{r}
+#| label: load-luminex
+luminex <- read_csv("data/group_b_menstruation/02_luminex_period.csv")
+luminex
+```
+
+### What a row represents
+
+Each row is the **concentration of a single cytokine** measured in one
+biological sample. So one sample appears in 8 rows — one per cytokine tested.
+
+### Column dictionary
+
+| Column | Type | Meaning |
+|--------|------|---------|
+| `sample_id` | character | **Sample identifier** — links to the sample-ids table (e.g. `SAMP048`). |
+| `cytokine` | character | **Cytokine name** — one of 8 immune signalling proteins measured: `IL-1a`, `IL-1b`, `IL-6`, `TNFa`, `MIG`, `IFNg`, `IP-10`, `MIP-3a`. |
+| `conc` | double | **Concentration** of the cytokine (units unknown — likely pg/mL). Values range from ~0.09 to ~3660. |
+| `limits` | character | **Censoring flag** — whether the concentration was reliably detected: `not_censored` (measurable), `below_detection_limit` (too low to measure), or `above_detect_limit` (too high to measure — the concentration exceeded the assay's upper range). |
+
+```{r}
+#| label: explore-luminex
+luminex |>
+  count(cytokine) |>
+  arrange(cytokine)
+
+luminex |>
+  count(limits)
+```
+
+---
+
+## File 4 — Flow Cytometry (`03_flow_cytometry_period.csv`)
+
+```{r}
+#| label: load-flow
+flow <- read_csv("data/group_b_menstruation/03_flow_cytometry_period.csv")
+flow
+```
+
+### What a row represents
+
+Each row is one **biological sample** with counts of different immune cell
+populations identified by flow cytometry.
+
+### Column dictionary
+
+| Column | Type | Meaning |
+|--------|------|---------|
+| `sample_id` | character | **Sample identifier** — links to the sample-ids table (e.g. `SAMP048`). |
+| `live_cd19_negative` | double | **Total live cells** (cells that passed a viability stain) that are **CD19 negative** — this is the total number of live cells counted before gating on CD45. |
+| `cd45_negative` | double | **CD45− cells** — cells that do not express CD45 (the pan-leukocyte marker). These are likely non-immune cells (e.g. debris, epithelial cells). |
+| `cd45_positive` | double | **CD45+ cells** — cells that express CD45, meaning they are **white blood cells / leukocytes**. |
+| `neutrophils` | double | **Neutrophil count** — number of CD45+ cells identified as neutrophils (a common type of innate immune cell that fights bacteria). |
+| `non_neutrophils` | double | **Non-neutrophils** — CD45+ cells that are not neutrophils (the rest of the leukocytes). |
+| `cd3_negative` | double | **CD3− cells** — CD45+ cells that do not express CD3 (not T cells). |
+| `cd3_positive` | double | **CD3+ cells** — CD45+ cells that express CD3 (**T cells**). |
+| `cd4_t_cells` | double | **CD4+ T cells** — a subset of T cells that express CD4 ("helper" T cells, which coordinate immune responses). |
+| `cd8_t_cells` | double | **CD8+ T cells** — a subset of T cells that express CD8 ("killer"/cytotoxic T cells, which destroy infected cells). |
+
+```{r}
+#| label: glimpse-flow
+glimpse(flow)
+```
+
+---
+
+## Joining the tables (bonus)
+
+All four tables can be linked together through `pid` (metadata ↔ sample-ids)
+and `sample_id` (sample-ids ↔ luminex, sample-ids ↔ flow cytometry).
+
+```{r}
+#| label: join-example
+# Join all four tables together on their shared keys
+joined <- sample_ids |>
+  left_join(metadata, by = "pid") |>
+  left_join(luminex, by = "sample_id", relationship = "many-to-many") |>
+  left_join(flow, by = "sample_id")
+
+# Show a few rows of the combined data
+joined |>
+  select(pid, time_point, arm = arm.x, age, pcos_status, cytokine, conc, cd4_t_cells, cd8_t_cells) |>
+  head(12)
+```
